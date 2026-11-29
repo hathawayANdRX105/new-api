@@ -623,8 +623,8 @@ func BlendRates(rates ...*float64) *float64 {
 }
 
 // WeightedRate averages signals by static route weight: Σ(rate×weight)/Σweight.
-// Signals with no positive weight are dropped, matching P2C where a zero-weight
-// unit carries no prior; if every weight is absent it falls back to a plain
+// Signals with no positive weight are dropped (a zero-weight route carries no
+// share); if every weight is absent it falls back to a plain
 // mean so a misconfigured pool still reports evidence instead of nothing.
 func WeightedRate(signals []RateWeightSignal) float64 {
 	var weighted, total, plainSum float64

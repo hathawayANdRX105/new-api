@@ -16,9 +16,13 @@ import (
 
 // defaultRouteStaticWeight is the weight a freshly expanded route unit starts at.
 // The legacy channel weight migration keys off it: a row still sitting at this
-// value has never been tuned in the route unit UI, so the retiring channel column
-// is the only place that channel's intent was recorded.
+// value has never been tuned in the route unit UI, so the channel default was the
+// only place that channel's intent was recorded.
 const defaultRouteStaticWeight = 100
+
+// DefaultRouteStaticWeight is the seed weight for route units that inherit
+// the channel default. Exported for the admin API.
+const DefaultRouteStaticWeight = defaultRouteStaticWeight
 
 // ChannelModelRoute represents a static weight row for a route unit under a public model alias.
 //
@@ -81,13 +85,14 @@ func routeUnitKeyOf(r ChannelModelRoute) routeUnitKey {
 	}
 }
 
-// ExpandChannelModelRoutes expands a channel into its route unit rows.
-// It is a pure function with no side effects.
-func ExpandChannelModelRoutes(channel *Channel) []ChannelModelRoute {
+// expandChannelModelRoutes expands a channel into its route unit rows. It is
+// DB-free: the overrides map carries the model-level weights, so route
+// reconciliation can read them through its own transaction handle instead of
+// opening a second connection.
+func expandChannelModelRoutes(channel *Channel, overrides map[string]int) []ChannelModelRoute {
 	if channel == nil {
 		return nil
 	}
-
 	models := channel.GetModels()
 	// A channel with no group serves nobody, so it gets no route units. The group
 	// list itself is not a route dimension; it is only checked for emptiness here
@@ -127,10 +132,21 @@ func ExpandChannelModelRoutes(channel *Channel) []ChannelModelRoute {
 	// dedupes the same way.
 	seen := make(map[routeUnitKey]struct{})
 	routes := make([]ChannelModelRoute, 0, len(models)*len(keyIndices))
+	// Channel weight is the default for every route unit; a model-level override
+	// wins where one exists. An explicit 0 is a real weight (lowest share), so
+	// only a nil channel weight falls back to the seed default.
+	defaultWeight := defaultRouteStaticWeight
+	if channel.Weight != nil {
+		defaultWeight = *channel.Weight
+	}
 	for _, model := range models {
 		model = strings.TrimSpace(model)
 		if model == "" {
 			continue
+		}
+		routeWeight := defaultWeight
+		if w, ok := overrides[model]; ok {
+			routeWeight = w
 		}
 		upstream := model
 		if mapping != nil {
@@ -154,12 +170,65 @@ func ExpandChannelModelRoutes(channel *Channel) []ChannelModelRoute {
 				ChannelId:        channel.Id,
 				KeyIndex:         keyIndex,
 				UpstreamModel:    upstream,
-				StaticWeight:     defaultRouteStaticWeight,
+				StaticWeight:     routeWeight,
 				Enabled:          true,
 			})
 		}
 	}
 	return routes
+}
+
+// modelRoutingWeightOverrides loads a channel's per-model weight overrides as
+// model -> weight. It takes the caller's DB handle so route reconciliation can
+// read inside its own transaction instead of opening a second connection.
+func modelRoutingWeightOverrides(db *gorm.DB, channelID int) map[string]int {
+	overrides := make(map[string]int)
+	if db == nil {
+		return overrides
+	}
+	var rows []ChannelModelRouting
+	if err := db.Where("channel_id = ? AND weight IS NOT NULL", channelID).Find(&rows).Error; err != nil {
+		common.SysError("failed to load model routing overrides: " + err.Error())
+		return overrides
+	}
+	for _, row := range rows {
+		if row.Weight != nil {
+			overrides[row.Model] = *row.Weight
+		}
+	}
+	return overrides
+}
+
+// syncChannelWeightToRoutes projects a channel-default weight change onto the
+// route units that were still inheriting it. A row whose static_weight no longer
+// equals the previous inherited value was tuned individually, and a model with an
+// explicit weight override is authoritative on its own, so both are left alone.
+func syncChannelWeightToRoutes(tx *gorm.DB, channelID int, previous, current *int) error {
+	oldWeight := defaultRouteStaticWeight
+	if previous != nil {
+		oldWeight = *previous
+	}
+	newWeight := defaultRouteStaticWeight
+	if current != nil {
+		newWeight = *current
+	}
+	if oldWeight == newWeight {
+		return nil
+	}
+	var overridden []string
+	var rows []ChannelModelRouting
+	if err := tx.Where("channel_id = ? AND weight IS NOT NULL", channelID).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		overridden = append(overridden, row.Model)
+	}
+	query := tx.Model(&ChannelModelRoute{}).
+		Where("channel_id = ? AND static_weight = ?", channelID, oldWeight)
+	if len(overridden) > 0 {
+		query = query.Where("public_model_alias NOT IN ?", overridden)
+	}
+	return query.Update("static_weight", newWeight).Error
 }
 
 // SyncChannelModelRoutesWithTx synchronizes the route rows for a single channel inside a transaction.
@@ -178,7 +247,7 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 		return err
 	}
 
-	expected := ExpandChannelModelRoutes(&channel)
+	expected := expandChannelModelRoutes(&channel, modelRoutingWeightOverrides(tx, channel.Id))
 	if len(expected) == 0 {
 		return tx.Where("channel_id = ?", channelID).Delete(&ChannelModelRoute{}).Error
 	}
@@ -194,7 +263,7 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 		existingSet[routeUnitKeyOf(r)] = struct{}{}
 	}
 
-	// Build expected set and collect missing. ExpandChannelModelRoutes already
+	// Build expected set and collect missing. Route expansion already
 	// deduped, so expectedSet doubles as the guard against inserting a row twice.
 	expectedSet := make(map[routeUnitKey]struct{}, len(expected))
 	missing := make([]ChannelModelRoute, 0, len(expected))
@@ -253,6 +322,16 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 	return nil
 }
 
+// SyncChannelModelRoutes re-expands one channel's route units inside the shared
+// gateway-routing transaction, preserving existing per-unit weights for rows
+// that already exist.
+func SyncChannelModelRoutes(channelID int) error {
+	_, err := MutateGatewayRouting(func(tx *gorm.DB) error {
+		return SyncChannelModelRoutesWithTx(tx, channelID)
+	})
+	return err
+}
+
 // deriveRouteEnabledFromAbilities sets channel_model_routes.enabled to match
 // the ability rows of the same (channel, model) pair, across all groups: any
 // enabled ability row makes the model routable, an all-disabled model stops
@@ -262,7 +341,7 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 // yet: there is nothing to derive from, so the seeded rows stand.
 //
 // Ability rows keep the raw model spelling from the channel's comma-separated
-// list while route rows carry the trimmed alias (see ExpandChannelModelRoutes),
+// list while route rows carry the trimmed alias (see expandChannelModelRoutes),
 // so the model names are trimmed here before they are compared.
 func deriveRouteEnabledFromAbilities(tx *gorm.DB, channelID int) error {
 	var rows []Ability
@@ -374,6 +453,14 @@ func SeedModelAliasDispatchPolicies() error {
 	})
 }
 
+// channelpkgDefaultWeight resolves a channel's default weight for its models.
+func channelpkgDefaultWeight(ch *Channel) int {
+	if ch.Weight != nil {
+		return *ch.Weight
+	}
+	return defaultRouteStaticWeight
+}
+
 // RouteUnitView is a flattened view of a route unit joined with channel info.
 type RouteUnitView struct {
 	Id               int     `json:"id"`
@@ -388,6 +475,15 @@ type RouteUnitView struct {
 	Enabled          bool    `json:"enabled"`
 	ExpectedShare    float64 `json:"expected_share"`
 	HealthScore      float64 `json:"health_score"`
+	// ChannelPriority is the serving channel's scheduling tier: higher tiers
+	// are tried first, and the static weight splits traffic inside a tier.
+	ChannelPriority int64 `json:"channel_priority"`
+	// ChannelWeight is the channel-level default weight for its models.
+	ChannelWeight int `json:"channel_weight"`
+	// ModelPriority is the effective scheduling tier for this route's model:
+	// the channel default unless a (channel, model) override exists.
+	ModelPriority    int64 `json:"model_priority"`
+	PriorityOverride bool  `json:"priority_override"`
 
 	// Runtime EWMA observation, read straight from the in-memory store. These are
 	// read-only diagnostics: they make it possible to confirm that the route unit
@@ -444,6 +540,16 @@ func GetRouteUnitViewsByAlias(alias string) ([]RouteUnitView, error) {
 		return nil, err
 	}
 	channelMap := make(map[int]Channel, len(channels))
+	// Model-level priority overrides, keyed by channel + configured model.
+	modelOverrides := make(map[modelPriorityKey]int64)
+	var overrideRows []ChannelModelRouting
+	if err := dbx.DB.Where("channel_id IN ? AND priority IS NOT NULL", channelIDs).Find(&overrideRows).Error; err == nil {
+		for _, row := range overrideRows {
+			if row.Priority != nil {
+				modelOverrides[modelPriorityKey{channelId: row.ChannelId, model: row.Model}] = *row.Priority
+			}
+		}
+	}
 	for _, ch := range channels {
 		channelMap[ch.Id] = ch
 	}
@@ -481,6 +587,16 @@ func GetRouteUnitViewsByAlias(alias string) ([]RouteUnitView, error) {
 			ExpectedShare:    share,
 			HealthScore:      UnitHealthScore(RouteKey{ChannelId: r.ChannelId, KeyIndex: r.KeyIndex, Model: r.PublicModelAlias}, ChannelHealthNow()),
 			EwmaQuality:      1.0,
+		}
+		if ok {
+			view.ChannelPriority = ch.GetPriority()
+			view.ChannelWeight = channelpkgDefaultWeight(&ch)
+		}
+		if p, overridden := lookupRoutePriority(modelOverrides, r.ChannelId, r.PublicModelAlias, r.UpstreamModel); overridden {
+			view.ModelPriority = p
+			view.PriorityOverride = true
+		} else {
+			view.ModelPriority = view.ChannelPriority
 		}
 		// GetHandle deliberately does not create state: listing route units must
 		// not materialise entries for routes that have never served a request.
@@ -523,6 +639,7 @@ func GetRouteUnitViewsByAlias(alias string) ([]RouteUnitView, error) {
 				keyIndex:      v.KeyIndex,
 				upstreamModel: v.UpstreamModel,
 				staticWeight:  v.StaticWeight,
+				priority:      v.ModelPriority,
 			})
 			byRouteID[routestats.RouteID{
 				ChannelID:     v.ChannelId,
@@ -691,8 +808,8 @@ func UpdateRouteUnitConfig(id int, weight *int, enabled *bool) error {
 	}
 	updates := make(map[string]any)
 	if weight != nil {
-		if *weight < 0 {
-			return errors.New("static_weight must be >= 0")
+		if *weight < 0 || *weight > maxRouteWeight {
+			return fmt.Errorf("static_weight must be between 0 and %d", maxRouteWeight)
 		}
 		updates["static_weight"] = *weight
 	}

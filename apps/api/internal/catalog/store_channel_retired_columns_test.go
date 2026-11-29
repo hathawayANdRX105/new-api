@@ -12,10 +12,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// withRetiredColumnDB installs a database migrated from the current structs,
-// which no longer declare channels.priority or channels.weight. That is exactly
-// the schema a migrated deployment runs: DropLegacySchedulingColumns removes both
-// columns, so any query still ordering by one fails with "no such column".
+// withRetiredColumnDB installs a database migrated from the current structs.
+// The retirement removes only the two abilities columns, so any query still
+// ordering by one fails with "no such column". channels.priority and
+// channels.weight are declared again by the struct, so AutoMigrate owns them
+// here just as it does in production.
 func withRetiredColumnDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
@@ -27,7 +28,7 @@ func withRetiredColumnDB(t *testing.T) *gorm.DB {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelModelRoute{}))
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelRouting{}))
 	dbx.DB = db
 
 	t.Cleanup(func() {
@@ -43,16 +44,16 @@ func withRetiredColumnDB(t *testing.T) *gorm.DB {
 
 // TestSearchTagsOnSchemaWithoutLegacyColumns is the regression gate for the tag
 // mode admin channel list. SearchTags used to default its subquery order to
-// "priority desc"; that column is dropped by the migration, so on every migrated
-// database the endpoint failed outright. The order is now the one the rest of the
-// admin list already uses, so there is nothing left to order by that can vanish.
+// "priority desc"; the weight columns are dropped by the migration, so on every
+// migrated database the endpoint failed outright. The order is now the one the
+// rest of the admin list already uses, so there is nothing left to order by
+// that can vanish. channels.priority and channels.weight are live scheduling
+// columns again (the struct declares them); abilities.* stays retired.
 func TestSearchTagsOnSchemaWithoutLegacyColumns(t *testing.T) {
 	db := withRetiredColumnDB(t)
 
-	require.False(t, db.Migrator().HasColumn(&Channel{}, "priority"),
-		"the fixture must reproduce the migrated schema: priority is retired")
-	require.False(t, db.Migrator().HasColumn(&Channel{}, "weight"),
-		"the fixture must reproduce the migrated schema: weight is retired")
+	require.True(t, db.Migrator().HasColumn(&Channel{}, "weight"),
+		"channels.weight is a live channel-level default again")
 
 	tagA, tagB := "team-a", "team-b"
 	require.NoError(t, db.Create(&Channel{

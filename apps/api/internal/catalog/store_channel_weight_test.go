@@ -115,30 +115,3 @@ func TestRoutingBaseWeightVsLegacySmoothing(t *testing.T) {
 	assert.True(t, routingBaseWeight(5) < routingBaseWeight(30),
 		"new RoutingBaseWeight: weight=5 → 6, weight=30 → 31, so 6 < 31 (fixed)")
 }
-
-// ---------------------------------------------------------------------------
-// 5️⃣ Health score correct overlay
-// ---------------------------------------------------------------------------
-
-func TestRoutingBaseWeightWithHealthScore(t *testing.T) {
-	// Alpha=0.5, MinRequests=0 so a single observation moves the EWMA; the
-	// helpers live in track_cooldown_test.go, same package → accessible here.
-	cfg := DefaultChannelHealthSetting()
-	cfg.Alpha = 0.5
-	cfg.MinScore = 0.05
-	cfg.MinRequests = 0
-	configureCooldownTest(t, cfg, nil)
-	mgr := resetChannelHealthManagerForTest()
-
-	// Record one failure for channel ID 42 → ewmaScore becomes 0.5
-	id := 42
-	mgr.RecordOutcome(id, false)
-
-	// EffectiveWeight(id, RoutingBaseWeight(10)) should be 11 * 0.5 = 5.5
-	// RoutingBaseWeight(10) = 10+1 = 11 (since 10 >= 0)
-	actual := mgr.EffectiveWeight(id, routingBaseWeight(10))
-	expected := 11.0 * 0.5 // RoutingBaseWeight(10) * ewmaScore
-
-	assert.Equal(t, expected, actual,
-		"EffectiveWeight with RoutingBaseWeight(10) should be 5.5, got %.2f", actual)
-}

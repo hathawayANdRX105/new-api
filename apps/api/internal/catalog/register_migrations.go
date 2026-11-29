@@ -11,6 +11,7 @@ func init() {
 		dbx.Migration{Model: &Channel{}, Name: "Channel"},
 		dbx.Migration{Model: &ChannelModelHealth{}, Name: "ChannelModelHealth"},
 		dbx.Migration{Model: &ChannelModelRoute{}, Name: "ChannelModelRoute"},
+		dbx.Migration{Model: &ChannelModelRouting{}, Name: "ChannelModelRouting"},
 		dbx.Migration{Model: &ModelAliasDispatchPolicy{}, Name: "ModelAliasDispatchPolicy"},
 		dbx.Migration{Model: &ModelAliasContextRoute{}, Name: "ModelAliasContextRoute"},
 		dbx.Migration{Model: &GatewayConfigOutbox{}, Name: "GatewayConfigOutbox"},

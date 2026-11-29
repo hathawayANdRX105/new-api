@@ -961,9 +961,15 @@ html.dark body[data-app-background='true'] {
     }
   }
 
+  /* Global press feedback, excluding channel cards whose click opens the
+     editor — a scale on a large card reads as jank, not feedback. */
   button:not(:disabled):active,
   [role='button']:not(:disabled):active {
     transform: scale(0.98);
+  }
+
+  [data-slot='data-table-card'] [role='button']:not(:disabled):active {
+    transform: none;
   }
 
   [data-slot='table'] tr {

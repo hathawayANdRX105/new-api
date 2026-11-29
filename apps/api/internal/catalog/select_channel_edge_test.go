@@ -68,12 +68,13 @@ func testChannel(id int) *Channel {
 }
 
 // TestSingleChannelShortCircuitIgnoresWeight pins a deliberate asymmetry: with a
-// single candidate the P2C duel is vacuous and selection returns it without
-// consulting the prior. There is nothing to fall back to, so selecting it is
-// correct — but it means weight=0 behaves differently here than in the
-// multi-candidate path, where a zero weight is a zero prior (the P2C sampler
-// has no +1 offset). Locking this down so a later refactor does not silently
-// start dropping single-route groups.
+// single candidate selection returns it without a draw (there is nothing to
+// fall back to, so selecting it is correct). It means weight=0 behaves
+// differently here than in the multi-candidate path: in a tier the
+// routingBaseWeight +1 floor keeps a zero weight selectable at the smallest
+// share, while this single-route shortcut serves it regardless. Locking this
+// down so a later refactor does not silently start dropping single-route
+// groups.
 func TestSingleChannelShortCircuitIgnoresWeight(t *testing.T) {
 	const group, modelName = "edge-group", "edge-model"
 

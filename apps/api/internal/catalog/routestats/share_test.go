@@ -22,8 +22,8 @@ func routeID(n int) RouteID {
 }
 
 // drawPool runs one weighted-random selection over base scores adjusted by the
-// share correction, simulating the retired catalog selector loop (the old
-// selectByWeight, replaced by the P2C duel): normalise the base scores into
+// share correction, simulating the retired catalog scorer loop (the old
+// selectByWeight): normalise the base scores into
 // target shares, ask for corrections, pick by cumulative weight, then record
 // the winner with the same target snapshot.
 //

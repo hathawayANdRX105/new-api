@@ -545,7 +545,7 @@ export function ChannelHealthSection() {
   // --------------------------------------------------------------------------
   return (
     <SettingsSection title={t('Upstream Status')}>
-      <div className='space-y-4 rounded-xl bg-card-surface p-4 backdrop-blur-card'>
+      <div className='space-y-4'>
         {/* 监控设置折叠面板：展开可编辑探测开关/间隔、三阈值与 webhook，
             折叠时搜索、筛选、探测按钮仍然可用。 */}
         <Collapsible open={settingsOpen} onOpenChange={setSettingsOpen}>

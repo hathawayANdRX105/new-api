@@ -3613,7 +3613,6 @@ function ChannelMutateDrawerContent({
                                 </FormItem>
                               )}
                             />
-
                             <FormField
                               control={form.control}
                               name='auto_ban'

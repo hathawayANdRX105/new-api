@@ -51,8 +51,8 @@ func setupModelListControllerTestDB(t *testing.T) *gorm.DB {
 
 	// ChannelModelRoute is part of the channel lifecycle: create/edit/delete resync
 	// the channel's route rows in the same transaction, because selection now reads
-	// route units rather than abilities.
-	require.NoError(t, db.AutoMigrate(&identity.User{}, &channel.Channel{}, &channel.Ability{}, &channel.ChannelModelRoute{}, &channel.Model{}, &channel.Vendor{}, &channel.GatewayConfigRevision{}, &channel.GatewayConfigOutbox{}))
+	// route units rather than abilities. ChannelModelRouting is cleared on delete.
+	require.NoError(t, db.AutoMigrate(&identity.User{}, &channel.Channel{}, &channel.Ability{}, &channel.ChannelModelRoute{}, &channel.ChannelModelRouting{}, &channel.Model{}, &channel.Vendor{}, &channel.GatewayConfigRevision{}, &channel.GatewayConfigOutbox{}))
 	require.NoError(t, channel.InitializeGatewayConfigRevision())
 
 	t.Cleanup(func() {

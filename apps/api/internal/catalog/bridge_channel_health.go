@@ -13,13 +13,8 @@ type HealthBridge struct {
 	ClassifyOutcome        func(err *types.NewAPIError, channelID int) ChannelOutcome
 	RecordChannelOutcome   func(channelID int, outcome ChannelOutcome)
 	RecordRequestAttempts  func(attempts []ChannelAttempt, winnerID int, winnerModel string, succeeded bool)
-	RecordOutcome          func(channelID int, success bool)
-	EffectiveWeight        func(channelID int, baseWeight uint) float64
-	RoutingWeight          func(channelID int, baseWeight uint, bypassCooldown bool) float64
 	BridgeCooldownDuration func(cfg *ChannelHealthSetting, priorActivations int) time.Duration
 	Reset                  func()
-	GetScore               func(channelID int) float64
-	FilterCoolingChannels  func(channelIDs []int, maxEjectionPercent int) map[int]bool
 	SnapshotCooldownState  func(channelID int) (CooldownStateSnapshot, bool)
 	ResetForTest           func()
 }
@@ -186,8 +181,8 @@ func init() {
 }
 
 // ChannelOutcome categorizes the result of a channel request for routing and
-// health-score purposes. Outcomes are used by ClassifyChannelOutcome and
-// RecordChannelOutcome; they do not affect the existing RecordOutcome API.
+// health-score purposes. Outcomes are produced by ClassifyChannelOutcome and
+// consumed by RecordChannelOutcome and RecordRequestAttempts.
 type ChannelOutcome int
 
 const (
@@ -285,42 +280,6 @@ func (m *ChannelHealthManager) RecordRequestAttempts(attempts []ChannelAttempt, 
 	}
 }
 
-// RecordOutcome updates the EWMA score for a channel after a request (legacy API).
-// success=true means the request succeeded; false means it failed.
-// The kill switch is checked: if disabled, the method returns immediately.
-func (m *ChannelHealthManager) RecordOutcome(channelID int, success bool) {
-	if healthBridge != nil && healthBridge.RecordOutcome != nil {
-		healthBridge.RecordOutcome(channelID, success)
-	} else if m.fallback != nil {
-		m.fallback.recordOutcome(channelID, success)
-	}
-}
-
-// EffectiveWeight returns the routing weight for a channel, scaled by its EWMA
-// health score and slow-start factor. A channel in live cooldown weighs zero.
-func (m *ChannelHealthManager) EffectiveWeight(channelID int, baseWeight uint) float64 {
-	if healthBridge != nil && healthBridge.EffectiveWeight != nil {
-		return healthBridge.EffectiveWeight(channelID, baseWeight)
-	}
-	if m.fallback != nil {
-		return m.fallback.routingWeight(channelID, baseWeight, false)
-	}
-	return float64(baseWeight)
-}
-
-// RoutingWeight is the shared health/cooldown weight path. EffectiveWeight calls
-// it with bypassCooldown=false. Selectors call it with true for cooling
-// candidates deliberately retained by the max-ejection cap.
-func (m *ChannelHealthManager) RoutingWeight(channelID int, baseWeight uint, bypassCooldown bool) float64 {
-	if healthBridge != nil && healthBridge.RoutingWeight != nil {
-		return healthBridge.RoutingWeight(channelID, baseWeight, bypassCooldown)
-	}
-	if m.fallback != nil {
-		return m.fallback.routingWeight(channelID, baseWeight, bypassCooldown)
-	}
-	return float64(baseWeight)
-}
-
 // BridgeCooldownDuration computes the sliding cooldown duration.
 func BridgeCooldownDuration(cfg *ChannelHealthSetting, priorActivations int) time.Duration {
 	if healthBridge != nil && healthBridge.BridgeCooldownDuration != nil {
@@ -336,29 +295,6 @@ func (m *ChannelHealthManager) Reset() {
 	} else if m.fallback != nil {
 		m.fallback.reset()
 	}
-}
-
-// GetScore returns the current EWMA score for diagnostics (e.g., admin API).
-func (m *ChannelHealthManager) GetScore(channelID int) float64 {
-	if healthBridge != nil && healthBridge.GetScore != nil {
-		return healthBridge.GetScore(channelID)
-	}
-	if m.fallback != nil {
-		return m.fallback.getScore(channelID)
-	}
-	return DefaultScore
-}
-
-// FilterCoolingChannels reports which of channelIDs must be removed from a
-// priority tier because they are in a live cooldown.
-func (m *ChannelHealthManager) FilterCoolingChannels(channelIDs []int, maxEjectionPercent int) map[int]bool {
-	if healthBridge != nil && healthBridge.FilterCoolingChannels != nil {
-		return healthBridge.FilterCoolingChannels(channelIDs, maxEjectionPercent)
-	}
-	if m.fallback != nil {
-		return m.fallback.filterCoolingChannels(channelIDs, maxEjectionPercent)
-	}
-	return nil
 }
 
 // ChannelAttempt is one channel try inside a single client request. The relay

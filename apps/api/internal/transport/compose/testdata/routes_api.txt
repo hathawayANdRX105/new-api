@@ -1,5 +1,6 @@
 DELETE /api/channel/:id
 DELETE /api/channel/disabled
+DELETE /api/channel/model_routing
 DELETE /api/channel/ollama/delete
 DELETE /api/custom-oauth-provider/:id
 DELETE /api/insight-sample/user/:id
@@ -38,6 +39,7 @@ GET /api/channel/:id/codex/usage
 GET /api/channel/:id/codex/usage/reset-credits
 GET /api/channel/fetch_models/:id
 GET /api/channel/health
+GET /api/channel/model_routing
 GET /api/channel/models
 GET /api/channel/models_enabled
 GET /api/channel/ollama/version/:id
@@ -309,6 +311,7 @@ POST /api/waffo-pancake/webhook/:env
 POST /api/waffo/webhook
 POST /api/wallpaper/refresh
 PUT /api/channel/
+PUT /api/channel/model_routing
 PUT /api/channel/probe/policy
 PUT /api/channel/probe/settings
 PUT /api/channel/route_unit/:id

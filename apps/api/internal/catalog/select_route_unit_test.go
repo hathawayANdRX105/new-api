@@ -48,7 +48,8 @@ func withRouteUnitFixture(t *testing.T, channels []*Channel, group, alias string
 	channelsIDM = idm
 	channel2advancedCustomConfig = advancedCustomConfig
 
-	// Build alias2routes from provided routes
+	// Build alias2routes from provided routes — priorities resolved from the
+	// idm snapshot exactly as buildGroupAliasRoutesFromDB does in production.
 	alias2routes = make(map[string][]routeCandidate)
 	for _, r := range routes {
 		alias2routes[r.PublicModelAlias] = append(
@@ -59,6 +60,7 @@ func withRouteUnitFixture(t *testing.T, channels []*Channel, group, alias string
 				keyIndex:      r.KeyIndex,
 				upstreamModel: r.UpstreamModel,
 				staticWeight:  r.StaticWeight,
+				priority:      channelPriorityFromSnapshot(r.ChannelId),
 			},
 		)
 	}
@@ -75,7 +77,8 @@ func withRouteUnitFixture(t *testing.T, channels []*Channel, group, alias string
 }
 
 // testRouteChannel builds a channel for selector tests. Scheduling weight lives on
-// the route unit (see testRoute), not on the channel.
+// the route unit (see testRoute), not on the channel; priority is the channel's
+// scheduling tier.
 func testRouteChannel(id int, isMultiKey bool, keys []string, keyStatus map[int]int) *Channel {
 	ch := &Channel{
 		Id:     id,
@@ -97,6 +100,13 @@ func testRouteChannel(id int, isMultiKey bool, keys []string, keyStatus map[int]
 	} else if len(keys) > 0 {
 		ch.Key = keys[0]
 	}
+	return ch
+}
+
+// testRouteChannelAtPriority is testRouteChannel with a scheduling tier set.
+func testRouteChannelAtPriority(id int, priority int64, keys []string) *Channel {
+	ch := testRouteChannel(id, false, keys, nil)
+	ch.Priority = &priority
 	return ch
 }
 
@@ -234,7 +244,7 @@ func TestSelectRouteUnit_DisabledRouteExcluded(t *testing.T) {
 
 	// Production index boundary: the selector never sees disabled route rows —
 	// they are dropped when the alias->route index is built from the DB, so a
-	// disabled channel's row cannot be selected no matter what the duel draws.
+	// disabled channel's row cannot be selected no matter what the draw is.
 	cleanupDB := withRouteDB(t)
 	defer cleanupDB()
 
@@ -432,11 +442,11 @@ func TestSelectRouteUnit_WeightDistribution(t *testing.T) {
 		counts[selected.ChannelId]++
 	}
 
-	// ch2 has 3x weight and no quality signal separates the pair (identical
-	// likelihoods), so the first-sampled-order tiebreak keeps the share
-	// exactly at the effective prior: P(3002) = 300/(100+300) = 75%.
-	assert.InDelta(t, 750, counts[3002], 45, "weight 300 takes its 75%% prior share under P2C")
-	assert.InDelta(t, 250, counts[3001], 45, "weight 100 correspondingly takes 25%%")
+	// ch2 has 3x weight and both sit in the same priority tier, so the in-tier
+	// weighted draw keeps the share at routingBaseWeight split:
+	// P(3002) = 301/(101+301) ≈ 74.9%.
+	assert.InDelta(t, 749, counts[3002], 45, "weight 300 takes ~75%% of the tier")
+	assert.InDelta(t, 251, counts[3001], 45, "weight 100 correspondingly takes ~25%%")
 }
 
 func TestSelectRouteUnit_NormalizedAliasFallback(t *testing.T) {
@@ -691,19 +701,19 @@ func TestSelectedRouteFromChannelBuildsFullRouteForLockedReplay(t *testing.T) {
 		"the sibling route unit on the same channel must be untouched")
 }
 
-// TestThinPoolP2CStateBeatsWeight pins the P2C eligibility rule under the unit
-// model: a terminal-disabled unit is not eligible for the duel pool, and the
-// faint-recall path refuses to resurrect it (only live cooldown windows are
-// recallable). A disabled heavy route cannot beat a light one — the light
-// route serves every draw even at 1/10th of the static weight.
-func TestThinPoolP2CStateBeatsWeight(t *testing.T) {
-	const group, alias = "p2c-group", "p2c-model"
+// TestPriorityTierDescentByRetry pins the tier order: retry indexes the
+// distinct channel priorities of the eligible pool, descending — attempt 0
+// starts at the top tier and every retry drops one tier.
+func TestPriorityTierDescentByRetry(t *testing.T) {
+	const group, alias = "ptier-group", "ptier-model"
 
-	light := testRouteChannel(8301, false, []string{"sk-light"}, nil)
-	heavy := testRouteChannel(8302, false, []string{"sk-heavy"}, nil)
-	cleanup := withRouteUnitFixture(t, []*Channel{light, heavy}, group, alias, []ChannelModelRoute{
-		testRoute(1, 8301, 0, alias, "up-light", 1),
-		testRoute(2, 8302, 0, alias, "up-heavy", 10),
+	top := testRouteChannelAtPriority(8401, 10, []string{"sk-top"})
+	mid := testRouteChannelAtPriority(8402, 5, []string{"sk-mid"})
+	bottom := testRouteChannelAtPriority(8403, 0, []string{"sk-low"})
+	cleanup := withRouteUnitFixture(t, []*Channel{top, mid, bottom}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8401, 0, alias, "up-top", 100),
+		testRoute(2, 8402, 0, alias, "up-mid", 100),
+		testRoute(3, 8403, 0, alias, "up-low", 100),
 	})
 	defer cleanup()
 
@@ -711,27 +721,28 @@ func TestThinPoolP2CStateBeatsWeight(t *testing.T) {
 	ClearUnitHealthCache()
 	t.Cleanup(ClearUnitHealthCache)
 
-	// Terminal-disable the heavy unit: it is permanently out of the pool.
-	require.NoError(t, DisableUnit(RouteKey{ChannelId: 8302, KeyIndex: 0, Model: alias}, time.Now()))
-
-	counts := drawShares(t, group, alias, 2000, 0xA2C01)
-	assert.Equal(t, 2000, counts[8301], "the light unit takes every draw")
-	assert.Zero(t, counts[8302], "the disabled heavy unit is excluded from the pool")
+	expectChannel := func(retry int, wantChannel int) {
+		t.Helper()
+		selected, err := SelectRouteUnit(group, alias, "", retry, nil, 0, rand.New(rand.NewPCG(uint64(retry)+1, 3)))
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		assert.Equal(t, wantChannel, selected.ChannelId, "retry %d must land on tier of channel %d", retry, wantChannel)
+	}
+	expectChannel(0, 8401)
+	expectChannel(1, 8402)
+	expectChannel(2, 8403)
 }
 
-// TestThinPoolP2CThreeRouteProbeShare pins the exclusion boundary: with three
-// equal-weight candidates and one terminal-disabled, the disabled unit never
-// serves traffic and its two healthy peers split it evenly.
-func TestThinPoolP2CThreeRouteProbeShare(t *testing.T) {
-	const group, alias = "p2c3-group", "p2c3-model"
+// TestPriorityRetryClampsToLowestTier pins the clamp: retries beyond the last
+// tier keep serving from the lowest tier instead of failing the model.
+func TestPriorityRetryClampsToLowestTier(t *testing.T) {
+	const group, alias = "ptierc-group", "ptierc-model"
 
-	chA := testRouteChannel(8311, false, []string{"sk-a"}, nil)
-	chB := testRouteChannel(8312, false, []string{"sk-b"}, nil)
-	chC := testRouteChannel(8313, false, []string{"sk-c"}, nil)
-	cleanup := withRouteUnitFixture(t, []*Channel{chA, chB, chC}, group, alias, []ChannelModelRoute{
-		testRoute(1, 8311, 0, alias, "up-a", 100),
-		testRoute(2, 8312, 0, alias, "up-b", 100),
-		testRoute(3, 8313, 0, alias, "up-c", 100),
+	top := testRouteChannelAtPriority(8411, 10, []string{"sk-top"})
+	bottom := testRouteChannelAtPriority(8412, 0, []string{"sk-low"})
+	cleanup := withRouteUnitFixture(t, []*Channel{top, bottom}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8411, 0, alias, "up-top", 100),
+		testRoute(2, 8412, 0, alias, "up-low", 100),
 	})
 	defer cleanup()
 
@@ -739,23 +750,180 @@ func TestThinPoolP2CThreeRouteProbeShare(t *testing.T) {
 	ClearUnitHealthCache()
 	t.Cleanup(ClearUnitHealthCache)
 
-	// Terminal-disable chC: the two surviving peers split the traffic evenly.
-	require.NoError(t, DisableUnit(RouteKey{ChannelId: 8313, KeyIndex: 0, Model: alias}, time.Now()))
-
-	counts := drawShares(t, group, alias, 3000, 0xA2C02)
-	assert.Zero(t, counts[8313], "the disabled unit is excluded from the pool")
-	assert.InDelta(t, 1500, counts[8311], 150, "surviving peer A takes half, got %d", counts[8311])
-	assert.InDelta(t, 1500, counts[8312], 150, "surviving peer B takes half, got %d", counts[8312])
+	for _, retry := range []int{2, 9, 100} {
+		selected, err := SelectRouteUnit(group, alias, "", retry, nil, 0, rand.New(rand.NewPCG(uint64(retry), 5)))
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		assert.Equal(t, 8412, selected.ChannelId, "retry %d must clamp to the lowest tier", retry)
+	}
 }
 
-// TestThinPoolP2CDeterministicUnderSeed pins that P2C consumes randomness only
-// through the injected source: identical seeds must produce identical selection
-// sequences, so distribution tests stay reproducible.
-func TestThinPoolP2CDeterministicUnderSeed(t *testing.T) {
-	const group, alias = "p2cd-group", "p2cd-model"
+// TestPriorityWeightedShareWithinTier pins the in-tier distribution: same
+// priority, weights split the tier's traffic by static weight (30:10 → 75:25).
+func TestPriorityWeightedShareWithinTier(t *testing.T) {
+	const group, alias = "pw-group", "pw-model"
 
-	chA := testRouteChannel(8321, false, []string{"sk-a"}, nil)
-	chB := testRouteChannel(8322, false, []string{"sk-b"}, nil)
+	heavy := testRouteChannelAtPriority(8421, 5, []string{"sk-heavy"})
+	light := testRouteChannelAtPriority(8422, 5, []string{"sk-light"})
+	cleanup := withRouteUnitFixture(t, []*Channel{heavy, light}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8421, 0, alias, "up-heavy", 30),
+		testRoute(2, 8422, 0, alias, "up-light", 10),
+	})
+	defer cleanup()
+
+	withUnitHealthDB(t)
+	ClearUnitHealthCache()
+	t.Cleanup(ClearUnitHealthCache)
+
+	const draws = 10000
+	counts := drawShares(t, group, alias, draws, 0x5EED)
+	// routingBaseWeight adds the +1 selectable floor: 31:11 ≈ 73.8%:26.2%.
+	assert.InDelta(t, draws*31/42, counts[8421], draws/20,
+		"weight 30 must take ~75%% of the tier, got %.2f%%", 100*float64(counts[8421])/draws)
+}
+
+// TestPriorityZeroWeightStaysSelectable pins the +1 floor: a weight-0 route in
+// a weighted tier keeps the smallest share instead of vanishing.
+func TestPriorityZeroWeightStaysSelectable(t *testing.T) {
+	const group, alias = "pw0-group", "pw0-model"
+
+	weighted := testRouteChannelAtPriority(8431, 5, []string{"sk-w"})
+	zero := testRouteChannelAtPriority(8432, 5, []string{"sk-z"})
+	cleanup := withRouteUnitFixture(t, []*Channel{weighted, zero}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8431, 0, alias, "up-w", 100),
+		testRoute(2, 8432, 0, alias, "up-z", 0),
+	})
+	defer cleanup()
+
+	withUnitHealthDB(t)
+	ClearUnitHealthCache()
+	t.Cleanup(ClearUnitHealthCache)
+
+	const draws = 4000
+	counts := drawShares(t, group, alias, draws, 0x0F00)
+	assert.Greater(t, counts[8432], 0,
+		"the weight-0 route must stay selectable at the floor share")
+	// 101:1 ≈ 1%: the zero-weight route gets about draws/102.
+	assert.InDelta(t, draws/102, counts[8432], 120,
+		"the zero-weight route keeps the floor share, got %d", counts[8432])
+}
+
+// TestPriorityLowerTierServesWhenTopTierIsCooling pins that tiers are computed
+// over the HEALTHY pool: a cooling top-tier unit cannot wedge the model — the
+// next tier serves at retry 0 until the cooldown expires.
+func TestPriorityLowerTierServesWhenTopTierIsCooling(t *testing.T) {
+	const group, alias = "ptiercool-group", "ptiercool-model"
+
+	top := testRouteChannelAtPriority(8441, 10, []string{"sk-top"})
+	bottom := testRouteChannelAtPriority(8442, 5, []string{"sk-low"})
+	cleanup := withRouteUnitFixture(t, []*Channel{top, bottom}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8441, 0, alias, "up-top", 100),
+		testRoute(2, 8442, 0, alias, "up-low", 100),
+	})
+	defer cleanup()
+
+	withUnitHealthDB(t)
+	ClearUnitHealthCache()
+	t.Cleanup(ClearUnitHealthCache)
+
+	// Pin the clock so the cooling window is deterministic.
+	base := time.Unix(0, 0)
+	prevNow := ChannelHealthNow
+	ChannelHealthNow = func() time.Time { return base }
+	t.Cleanup(func() { ChannelHealthNow = prevNow })
+
+	seedUnitHealthRow(t, &ChannelModelHealth{
+		ChannelId: 8441, KeyIndex: 0, Model: alias,
+		State: "healthy", Version: 1, EwmaScore: 1.0,
+		CooldownUntilMs: 60000, LastCoolingOutcome: -1,
+	})
+
+	for range 5 {
+		selected, err := SelectRouteUnit(group, alias, "", 0, nil, 0, rand.New(rand.NewPCG(0xC0, 1)))
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		assert.Equal(t, 8442, selected.ChannelId,
+			"with the top tier cooling, the next tier serves at retry 0")
+	}
+}
+
+// TestPriorityAllCoolingReturnsNoRoute pins the terminal arm: when every unit
+// of the pool is inside a live cooldown, selection returns no candidate — the
+// relay loop's failover budget then waits out MinCooldownRemainingForModel
+// instead of dialing anything.
+func TestPriorityAllCoolingReturnsNoRoute(t *testing.T) {
+	const group, alias = "pallcool-group", "pallcool-model"
+
+	chA := testRouteChannelAtPriority(8451, 10, []string{"sk-a"})
+	chB := testRouteChannelAtPriority(8452, 5, []string{"sk-b"})
+	cleanup := withRouteUnitFixture(t, []*Channel{chA, chB}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8451, 0, alias, "up-a", 100),
+		testRoute(2, 8452, 0, alias, "up-b", 100),
+	})
+	defer cleanup()
+
+	withUnitHealthDB(t)
+	ClearUnitHealthCache()
+	t.Cleanup(ClearUnitHealthCache)
+
+	base := time.Unix(0, 0)
+	prevNow := ChannelHealthNow
+	ChannelHealthNow = func() time.Time { return base }
+	t.Cleanup(func() { ChannelHealthNow = prevNow })
+
+	seedUnitHealthRow(t, &ChannelModelHealth{
+		ChannelId: 8451, KeyIndex: 0, Model: alias,
+		State: "healthy", Version: 1, EwmaScore: 1.0,
+		CooldownUntilMs: 5000, LastCoolingOutcome: -1,
+	})
+	seedUnitHealthRow(t, &ChannelModelHealth{
+		ChannelId: 8452, KeyIndex: 0, Model: alias,
+		State: "healthy", Version: 1, EwmaScore: 1.0,
+		CooldownUntilMs: 3000, LastCoolingOutcome: -1,
+	})
+
+	selected, err := SelectRouteUnit(group, alias, "", 0, nil, 0, nil)
+	require.NoError(t, err)
+	assert.Nil(t, selected, "an all-cooling pool must yield no candidate")
+}
+
+// TestEqualWeightsSplitUniformly pins the baseline distribution: equal
+// priorities and equal weights split the pool evenly (the routingBaseWeight
+// +1 offset cancels out on equal weights).
+func TestEqualWeightsSplitUniformly(t *testing.T) {
+	const group, alias = "punif-group", "punif-model"
+
+	chA := testRouteChannelAtPriority(8331, 0, []string{"sk-a"})
+	chB := testRouteChannelAtPriority(8332, 0, []string{"sk-b"})
+	chC := testRouteChannelAtPriority(8333, 0, []string{"sk-c"})
+	chD := testRouteChannelAtPriority(8334, 0, []string{"sk-d"})
+	cleanup := withRouteUnitFixture(t, []*Channel{chA, chB, chC, chD}, group, alias, []ChannelModelRoute{
+		testRoute(1, 8331, 0, alias, "up-a", 100),
+		testRoute(2, 8332, 0, alias, "up-b", 100),
+		testRoute(3, 8333, 0, alias, "up-c", 100),
+		testRoute(4, 8334, 0, alias, "up-d", 100),
+	})
+	defer cleanup()
+
+	withUnitHealthDB(t)
+	ClearUnitHealthCache()
+	t.Cleanup(ClearUnitHealthCache)
+
+	counts := drawShares(t, group, alias, 4000, 0xA2C03)
+	for _, id := range []int{8331, 8332, 8333, 8334} {
+		assert.InDelta(t, 1000, counts[id], 150,
+			"four equal candidates must each take 1/4, got %d for %d", counts[id], id)
+	}
+}
+
+// TestSelectorDeterministicUnderSeed pins that selection consumes randomness
+// only through the injected source: identical seeds must produce identical
+// selection sequences, so distribution tests stay reproducible.
+func TestSelectorDeterministicUnderSeed(t *testing.T) {
+	const group, alias = "pdet-group", "pdet-model"
+
+	chA := testRouteChannelAtPriority(8321, 0, []string{"sk-a"})
+	chB := testRouteChannelAtPriority(8322, 0, []string{"sk-b"})
 	cleanup := withRouteUnitFixture(t, []*Channel{chA, chB}, group, alias, []ChannelModelRoute{
 		testRoute(1, 8321, 0, alias, "up-a", 100),
 		testRoute(2, 8322, 0, alias, "up-b", 40),
@@ -777,34 +945,5 @@ func TestThinPoolP2CDeterministicUnderSeed(t *testing.T) {
 		}
 		return ids
 	}
-	assert.Equal(t, run(), run(), "same seed must reproduce the same P2C sequence")
-}
-
-// TestThinPoolP2CFourCandidatesUniform pins P2C's uniform-prior case: four
-// equal candidates with equal health draw identical likelihoods, so the
-// first-sampled-order tiebreak keeps each share at exactly 1/4.
-func TestThinPoolP2CFourCandidatesUniform(t *testing.T) {
-	const group, alias = "p2c4-group", "p2c4-model"
-
-	chA := testRouteChannel(8331, false, []string{"sk-a"}, nil)
-	chB := testRouteChannel(8332, false, []string{"sk-b"}, nil)
-	chC := testRouteChannel(8333, false, []string{"sk-c"}, nil)
-	chD := testRouteChannel(8334, false, []string{"sk-d"}, nil)
-	cleanup := withRouteUnitFixture(t, []*Channel{chA, chB, chC, chD}, group, alias, []ChannelModelRoute{
-		testRoute(1, 8331, 0, alias, "up-a", 100),
-		testRoute(2, 8332, 0, alias, "up-b", 100),
-		testRoute(3, 8333, 0, alias, "up-c", 100),
-		testRoute(4, 8334, 0, alias, "up-d", 100),
-	})
-	defer cleanup()
-
-	withUnitHealthDB(t)
-	ClearUnitHealthCache()
-	t.Cleanup(ClearUnitHealthCache)
-
-	counts := drawShares(t, group, alias, 4000, 0xA2C03)
-	for _, id := range []int{8331, 8332, 8333, 8334} {
-		assert.InDelta(t, 1000, counts[id], 150,
-			"four equal candidates must each take 1/4 under P2C, got %d for %d", counts[id], id)
-	}
+	assert.Equal(t, run(), run(), "same seed must reproduce the same selection sequence")
 }

@@ -130,11 +130,7 @@ func (s *ConcurrencyState) RegisterChannelLimit(key ChannelKey, maxConcurrency i
 }
 
 // AvailablePermits reports the key's free slots. (0, false) = unregistered
-// (unlimited); (0, true) = registered but full — the distinction mono's
-// None vs Some(0) draws, and the input the P2C posterior later reads:
-// its concurrency factor is (permits+1)/(max+1) over the eligible pool's
-// max available, and unregistered keys are skipped in both terms (mono
-// selector.rs: unregistered factor is 1.0).
+// (unlimited); (0, true) = registered but full.
 func (s *ConcurrencyState) AvailablePermits(key ChannelKey) (int, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -145,12 +141,9 @@ func (s *ConcurrencyState) AvailablePermits(key ChannelKey) (int, bool) {
 	return sem.available(), true
 }
 
-// ChannelConcurrencyLimit reports the key's pool capacity (max in-flight),
-// the other half of the P2C posterior's (permits+1)/(max+1) factor:
-// AvailablePermits is the numerator's input, this is the denominator's.
-// (0, false) = unregistered (the posterior skips the key entirely: its
-// factor is 1.0); (max, true) = registered, the capacity the pool was
-// installed with — an operator rebuild that re-registered the key keeps
+// ChannelConcurrencyLimit reports the key's pool capacity (max in-flight):
+// (0, false) = unregistered; (max, true) = registered, the capacity the pool
+// was installed with — an operator rebuild that re-registered the key keeps
 // the original capacity (a pool is never replaced).
 func (s *ConcurrencyState) ChannelConcurrencyLimit(key ChannelKey) (int, bool) {
 	s.mu.RLock()
@@ -224,16 +217,14 @@ func (g *ConcurrencyGate) RegisterChannelLimit(key ChannelKey, maxConcurrency in
 	g.channels.RegisterChannelLimit(key, maxConcurrency)
 }
 
-// AvailablePermits is the posterior selector's input point: the key's
-// free slots and whether the key is registered at all (see
-// ConcurrencyState.AvailablePermits).
+// AvailablePermits exposes the key's free slots and whether the key is
+// registered at all (see ConcurrencyState.AvailablePermits).
 func (g *ConcurrencyGate) AvailablePermits(key ChannelKey) (int, bool) {
 	return g.channels.AvailablePermits(key)
 }
 
-// ChannelConcurrencyLimit is the posterior selector's capacity input:
-// the key's installed pool capacity and whether the key is registered
-// (see ConcurrencyState.ChannelConcurrencyLimit).
+// ChannelConcurrencyLimit exposes the key's installed pool capacity and
+// whether the key is registered (see ConcurrencyState.ChannelConcurrencyLimit).
 func (g *ConcurrencyGate) ChannelConcurrencyLimit(key ChannelKey) (int, bool) {
 	return g.channels.ChannelConcurrencyLimit(key)
 }
@@ -400,9 +391,8 @@ var (
 	concurrencyGate   *ConcurrencyGate
 )
 
-// GetConcurrencyGate returns the process-wide gate. The relay loop and
-// the later P2C posterior read the SAME object — that shared reference
-// is what makes the slot signal visible to selection (mono's shared-Arc
+// GetConcurrencyGate returns the process-wide gate. The relay loop's slot
+// acquisition and the gate registry read the SAME object (mono's shared-Arc
 // property in stage_concurrency).
 func GetConcurrencyGate() *ConcurrencyGate {
 	concurrencyGateMu.Lock()
@@ -411,23 +401,6 @@ func GetConcurrencyGate() *ConcurrencyGate {
 		concurrencyGate = NewConcurrencyGate()
 	}
 	return concurrencyGate
-}
-
-// AvailableChannelPermits is the posterior API P2C consumes: the
-// process-wide registry's free slots for one upstream key, with the
-// registered/unregistered distinction. Pair it with
-// ChannelConcurrencyLimit for the denominator of the (permits+1)/(max+1)
-// factor.
-func AvailableChannelPermits(key ChannelKey) (int, bool) {
-	return GetConcurrencyGate().AvailablePermits(key)
-}
-
-// ChannelConcurrencyLimit is the posterior's capacity input: the
-// process-wide registry's installed pool capacity for one upstream key,
-// with the registered/unregistered distinction. Unregistered keys report
-// (0, false) and are skipped by the posterior (factor 1.0).
-func ChannelConcurrencyLimit(key ChannelKey) (int, bool) {
-	return GetConcurrencyGate().ChannelConcurrencyLimit(key)
 }
 
 // AcquireRelaySlots is the relay loop's acquire point: one global slot

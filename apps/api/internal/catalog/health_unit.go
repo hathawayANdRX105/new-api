@@ -16,8 +16,9 @@ import (
 //
 //   - EWMA health score: `score = α×obs + (1-α)×score`, obs ∈ {1.0, 0.0,
 //     0.7(429)}, frozen until MinRequests observations, floored at
-//     MinScoreFloor. Not a weight multiplier — it feeds the P2C likelihood
-//     (see selector_p2c.go);
+//     MinScoreFloor. Not a weight multiplier — selection is plain
+//     priority + weight (see selector_priority.go); the score backs the
+//     admin route-unit health views (scoreCandidates);
 //   - peak-latency EWMA: records upstream latency, spikes visible to the
 //     sampler immediately, falls toward the newest sample with a 10s time
 //     constant;
@@ -272,7 +273,7 @@ func (s *UnitHealthState) SlowStartFactor(minRequests int) float64 {
 }
 
 // updateUnitLatencyEwma applies the peak-sensitive latency EWMA (mono's
-// p2cPeakEwma semantics): an upward spike takes effect immediately, an
+// peak-EWMA semantics): an upward spike takes effect immediately, an
 // upward-to-downward move decays toward the newest sample with the 10s
 // time constant, and the first sample sets the baseline.
 func updateUnitLatencyEwma(st *UnitHealthState, latencyMs int64, nowMs int64) {

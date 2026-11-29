@@ -138,7 +138,9 @@ func TestMigrateCreatesAndSeedsRouteTable(t *testing.T) {
 //
 // It reproduces a real upgrading SQLite deployment: populated channels.weight,
 // populated abilities.weight/priority, and the indexes GORM generated from the
-// `index` tags those fields used to carry. That instance must boot clean, land the
+// `index` tags those fields used to carry. channels.priority is NOT part of
+// the simulation: the struct declares it again, so AutoMigrate owns the column
+// and the migration must leave it alone. That instance must boot clean, land the
 // operator's tuned weight on its route rows, and end with the legacy columns gone.
 //
 // The indexes matter: SQLite refuses to drop a column an index still references,
@@ -152,20 +154,19 @@ func TestMigrateCarriesTunedChannelWeightOntoRoutes(t *testing.T) {
 
 	// Re-add the retired columns and their indexes: the structs no longer declare
 	// them, so an upgrading instance is simulated through raw DDL.
-	require.NoError(t, seed.Exec("ALTER TABLE channels ADD COLUMN weight integer DEFAULT 0").Error)
-	require.NoError(t, seed.Exec("ALTER TABLE channels ADD COLUMN priority integer DEFAULT 0").Error)
 	require.NoError(t, seed.Exec("ALTER TABLE abilities ADD COLUMN weight integer DEFAULT 0").Error)
 	require.NoError(t, seed.Exec("ALTER TABLE abilities ADD COLUMN priority integer DEFAULT 0").Error)
 	require.NoError(t, seed.Exec("CREATE INDEX idx_abilities_weight ON abilities(weight)").Error)
 	require.NoError(t, seed.Exec("CREATE INDEX idx_abilities_priority ON abilities(priority)").Error)
 
-	// The operator tuned this channel to weight 25; channel 4202 was left alone.
+	// The operator tuned this channel to weight 25; channel 4202 was left alone
+	// (NULL weight = never tuned, the legacy schema's "unset").
 	require.NoError(t, seed.Exec(
 		"INSERT INTO channels (id, `key`, models, `group`, status, weight, priority) VALUES (?, ?, ?, ?, ?, ?, ?)",
 		4201, "sk-tuned", "model-a", "default", common.ChannelStatusEnabled, 25, 3).Error)
 	require.NoError(t, seed.Exec(
 		"INSERT INTO channels (id, `key`, models, `group`, status, weight, priority) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		4202, "sk-default", "model-a", "default", common.ChannelStatusEnabled, 0, 0).Error)
+		4202, "sk-default", "model-a", "default", common.ChannelStatusEnabled, nil, 0).Error)
 	require.NoError(t, seed.Exec(
 		"INSERT INTO abilities (`group`, model, channel_id, enabled, weight, priority) VALUES (?, ?, ?, ?, ?, ?)",
 		"default", "model-a", 4201, true, 25, 3).Error)
@@ -173,8 +174,10 @@ func TestMigrateCarriesTunedChannelWeightOntoRoutes(t *testing.T) {
 	require.NoError(t, dbinfra.InitDB())
 
 	// The legacy columns and their indexes are gone.
-	assert.False(t, columnExists(t, dbx.DB, "channels", "weight"))
-	assert.False(t, columnExists(t, dbx.DB, "channels", "priority"))
+	assert.True(t, columnExists(t, dbx.DB, "channels", "weight"),
+		"channels.weight is a live channel default and must survive the migration")
+	assert.True(t, columnExists(t, dbx.DB, "channels", "priority"),
+		"channels.priority is a live scheduling column again and must survive the migration")
 	assert.False(t, columnExists(t, dbx.DB, "abilities", "weight"))
 	assert.False(t, columnExists(t, dbx.DB, "abilities", "priority"))
 

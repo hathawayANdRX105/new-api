@@ -124,8 +124,7 @@ func TestChannelConcurrencyLimitReportsInstalledCapacity(t *testing.T) {
 
 	state.RegisterChannelLimit(limited, 5)
 	// Re-registration at a larger limit must not replace the pool: the
-	// posterior must keep reading the capacity the live permits were
-	// issued under.
+	// live permits were issued under the installed capacity.
 	state.RegisterChannelLimit(limited, 9)
 	installedCap, installedOK := state.ChannelConcurrencyLimit(limited)
 	assert.Equal(t, [2]any{5, true}, [2]any{installedCap, installedOK},
@@ -133,7 +132,7 @@ func TestChannelConcurrencyLimitReportsInstalledCapacity(t *testing.T) {
 
 	skippedCap, skippedOK := state.ChannelConcurrencyLimit(unregistered)
 	assert.Equal(t, [2]any{0, false}, [2]any{skippedCap, skippedOK},
-		"an unregistered key must be skipped by the posterior, not read as a zero-capacity pool")
+		"an unregistered key reads as unregistered, not as a zero-capacity pool")
 }
 
 func TestChannelConcurrencyLimitThroughGate(t *testing.T) {
@@ -144,9 +143,6 @@ func TestChannelConcurrencyLimitThroughGate(t *testing.T) {
 	assert.Equal(t, [2]any{3, true}, [2]any{capOn, okOn})
 	capOff, okOff := gate.ChannelConcurrencyLimit(ChannelKey{ChannelId: 21, KeyIndex: 0})
 	assert.Equal(t, [2]any{0, false}, [2]any{capOff, okOff})
-	sharedCap, sharedOK := ChannelConcurrencyLimit(key)
-	assert.Equal(t, [2]any{3, true}, [2]any{sharedCap, sharedOK},
-		"the posterior reads the process-wide gate, the same object the relay loop acquires from")
 }
 
 func TestAvailablePermitsDistinguishesUnregisteredFromFull(t *testing.T) {
@@ -353,9 +349,9 @@ func TestApplyGlobalConcurrencyLimitHotSwap(t *testing.T) {
 	assert.Zero(t, available)
 }
 
-// TestProcessGateAccessors pins the process-wide surface the P2C phase
-// consumes: AvailableChannelPermits against the shared gate, and
-// AcquireRelaySlots acquiring/releasing through it.
+// TestProcessGateAccessors pins the process-wide acquire surface: relay-loop
+// AcquireRelaySlots goes through the shared gate and its release returns the
+// slot exactly once.
 func TestProcessGateAccessors(t *testing.T) {
 	gate := resetConcurrencyGateForTest(t)
 	key := ChannelKey{ChannelId: 321, KeyIndex: 0}
@@ -363,11 +359,9 @@ func TestProcessGateAccessors(t *testing.T) {
 
 	release, ok := AcquireRelaySlots(key)
 	require.True(t, ok)
-	available, registered := AvailableChannelPermits(key)
-	assert.True(t, registered)
-	assert.Equal(t, 1, available, "a taken slot must drop the free count the posterior reads")
+	assert.Equal(t, 1, channelFree(t, gate, key),
+		"a taken slot must drop the key pool's free count")
 
 	release()
-	available, _ = AvailableChannelPermits(key)
-	assert.Equal(t, 2, available)
+	assert.Equal(t, 2, channelFree(t, gate, key))
 }

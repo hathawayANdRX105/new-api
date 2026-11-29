@@ -18,14 +18,14 @@ func withRouteDB(t *testing.T) func() {
 	previousDB := dbx.DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelHealth{}))
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelHealth{}, &ChannelModelRouting{}))
 	dbx.DB = db
 	return func() { dbx.DB = previousDB }
 }
 
 // makeSingleKeyChannel builds a single-key channel (IsMultiKey=false). Channel
-// weight is gone: route expansion seeds every row at defaultRouteStaticWeight and
-// scheduling reads that, so a channel carries no weight of its own.
+// weight is a live default again; a nil Weight means "inherit the route seed",
+// while an explicit 0 is a real zero weight. Its scheduling tier is priority.
 func makeSingleKeyChannel(id int, models, group string, modelMapping *string) *Channel {
 	ch := &Channel{
 		Id:           id,
@@ -70,7 +70,7 @@ func TestExpandDimensionSingleKey(t *testing.T) {
 	ch := makeSingleKeyChannel(1, "alias-a,model-b", "group-1,group-2", &mapping)
 	require.NoError(t, dbx.DB.Create(ch).Error)
 
-	routes := ExpandChannelModelRoutes(ch)
+	routes := expandChannelModelRoutes(ch, nil)
 	require.Len(t, routes, 2, "two models in two groups is two scheduling units")
 	type routeKey struct {
 		Alias, Upstream     string
@@ -100,7 +100,7 @@ func TestExpandDedupesRepeatedModels(t *testing.T) {
 	ch := makeSingleKeyChannel(1, "gpt-4,gpt-4", "group-1", nil)
 	require.NoError(t, dbx.DB.Create(ch).Error)
 
-	routes := ExpandChannelModelRoutes(ch)
+	routes := expandChannelModelRoutes(ch, nil)
 	require.Len(t, routes, 1, "a repeated model must not produce a duplicate route unit")
 	assert.Equal(t, "gpt-4", routes[0].PublicModelAlias)
 
@@ -119,7 +119,7 @@ func TestExpandDimensionMultiKey(t *testing.T) {
 	ch := makeMultiKeyChannel(2, "model-x", "group-1", "k1\nk2\nk3", nil, 3)
 	require.NoError(t, dbx.DB.Create(ch).Error)
 
-	routes := ExpandChannelModelRoutes(ch)
+	routes := expandChannelModelRoutes(ch, nil)
 	require.Len(t, routes, 3)
 
 	keyIndices := make(map[int]bool)
@@ -141,7 +141,7 @@ func TestModelMappingApplied(t *testing.T) {
 	ch := makeSingleKeyChannel(1, "alias-a,model-b", "group-1", &mapping)
 	require.NoError(t, dbx.DB.Create(ch).Error)
 
-	routes := ExpandChannelModelRoutes(ch)
+	routes := expandChannelModelRoutes(ch, nil)
 	require.Len(t, routes, 2)
 
 	upstreams := make(map[string]string)
@@ -163,7 +163,7 @@ func TestWeightNotAmplifiedByKeyCount(t *testing.T) {
 	ch := makeMultiKeyChannel(1, "model-x", "group-1", "k1\nk2\nk3", nil, 3)
 	require.NoError(t, dbx.DB.Create(ch).Error)
 
-	routes := ExpandChannelModelRoutes(ch)
+	routes := expandChannelModelRoutes(ch, nil)
 	require.Len(t, routes, 3)
 	for _, r := range routes {
 		assert.Equal(t, defaultRouteStaticWeight, r.StaticWeight,
@@ -562,7 +562,7 @@ func TestUpdateRouteUnitConfig(t *testing.T) {
 	// Test negative weight returns error
 	err = UpdateRouteUnitConfig(routeID, intPtr(-10), nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "static_weight must be >= 0")
+	assert.Contains(t, err.Error(), "static_weight must be between 0 and")
 }
 
 // Helpers for test pointers

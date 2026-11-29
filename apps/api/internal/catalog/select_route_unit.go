@@ -35,6 +35,9 @@ type routeCandidate struct {
 	keyIndex      int
 	upstreamModel string
 	staticWeight  int
+	// priority is the serving channel's scheduling tier at snapshot-build
+	// time; the selector tiers on it (see selector_priority.go).
+	priority int64
 }
 
 // alias2routes maps alias -> route units (enabled only). Route units are NOT
@@ -98,7 +101,10 @@ func getCachedContextRoutes(alias string) []ModelAliasContextRoute {
 }
 
 // buildGroupAliasRoutesFromDB loads enabled route units from channel_model_routes
-// table and constructs the alias->[]routeCandidate index.
+// table and constructs the alias->[]routeCandidate index. Candidate priorities
+// come from channelsIDM, which InitChannelCache assigns just before this call
+// under the same write lock — priority edits reach selection on the next
+// channel-cache rebuild.
 // Caller MUST hold channelSyncLock (write).
 func buildGroupAliasRoutesFromDB() {
 	alias2routes = make(map[string][]routeCandidate)
@@ -107,6 +113,7 @@ func buildGroupAliasRoutesFromDB() {
 		common.SysError("failed to load channel_model_routes: " + err.Error())
 		return
 	}
+	modelOverrides := modelPriorityOverridesFromDB()
 	for _, r := range routes {
 		alias2routes[r.PublicModelAlias] = append(
 			alias2routes[r.PublicModelAlias],
@@ -116,9 +123,117 @@ func buildGroupAliasRoutesFromDB() {
 				keyIndex:      r.KeyIndex,
 				upstreamModel: r.UpstreamModel,
 				staticWeight:  r.StaticWeight,
+				priority:      resolveRoutePriority(r.ChannelId, r.PublicModelAlias, r.UpstreamModel, channelPriorityFromSnapshot(r.ChannelId), modelOverrides),
 			},
 		)
 	}
+}
+
+// modelPriorityOverridesFromDB loads all (channel, model) priority overrides.
+// Keyed by channel id + both the public alias and the upstream model so a
+// mapped model (alias -> upstream) is covered whichever spelling the caller has.
+func modelPriorityOverridesFromDB() map[modelPriorityKey]int64 {
+	out := make(map[modelPriorityKey]int64)
+	var rows []ChannelModelRouting
+	if err := dbx.DB.Where("priority IS NOT NULL").Find(&rows).Error; err != nil {
+		common.SysError("failed to load model priority overrides: " + err.Error())
+		return out
+	}
+	for _, r := range rows {
+		if r.Priority != nil {
+			out[modelPriorityKey{channelId: r.ChannelId, model: r.Model}] = *r.Priority
+		}
+	}
+	return out
+}
+
+type modelPriorityKey struct {
+	channelId int
+	model     string
+}
+
+// resolveRoutePriority applies a (channel, model) override over the channel
+// default. Nil override = inherit; the upstream model spelling is checked too
+// so a model_mapping alias still picks up its override.
+func resolveRoutePriority(channelID int, alias, upstream string, channelDefault int64, overrides map[modelPriorityKey]int64) int64 {
+	if p, ok := lookupRoutePriority(overrides, channelID, alias, upstream); ok {
+		return p
+	}
+	return channelDefault
+}
+
+// lookupRoutePriority reports the explicit (channel, model) priority override,
+// checking the public alias first and the upstream model spelling second.
+func lookupRoutePriority(overrides map[modelPriorityKey]int64, channelID int, alias, upstream string) (int64, bool) {
+	if p, ok := overrides[modelPriorityKey{channelId: channelID, model: alias}]; ok {
+		return p, true
+	}
+	if upstream != "" && upstream != alias {
+		if p, ok := overrides[modelPriorityKey{channelId: channelID, model: upstream}]; ok {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+// channelPriorityFromSnapshot reads one channel's scheduling tier from the
+// in-memory channel map. Caller MUST hold channelSyncLock; a channel missing
+// from the map (route row outliving its channel mid-rebuild) reads as the
+// neutral tier 0.
+func channelPriorityFromSnapshot(channelId int) int64 {
+	if ch, ok := channelsIDM[channelId]; ok && ch != nil {
+		return ch.GetPriority()
+	}
+	return 0
+}
+
+// channelPrioritiesFor resolves scheduling tiers for the request paths:
+// cache-on reads the channel snapshot under the read lock, cache-off queries
+// the channels table. Missing rows and NULL priorities read as the neutral
+// tier 0.
+func channelPrioritiesFor(channelIds []int) map[int]int64 {
+	out := make(map[int]int64, len(channelIds))
+	if len(channelIds) == 0 {
+		return out
+	}
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		for _, id := range channelIds {
+			if ch, ok := channelsIDM[id]; ok && ch != nil {
+				out[id] = ch.GetPriority()
+			}
+		}
+		channelSyncLock.RUnlock()
+		return out
+	}
+	return channelPrioritiesFromDB(channelIds)
+}
+
+// channelPrioritiesFromDB resolves scheduling tiers straight from the
+// channels table for the cache-off request path, where no memory snapshot
+// exists. Missing rows and NULL priorities read as the neutral tier 0.
+func channelPrioritiesFromDB(channelIds []int) map[int]int64 {
+	out := make(map[int]int64, len(channelIds))
+	if len(channelIds) == 0 {
+		return out
+	}
+	var rows []struct {
+		Id       int
+		Priority *int64
+	}
+	if err := dbx.DB.Table("channels").
+		Select("id", "priority").
+		Where("id IN ?", channelIds).
+		Find(&rows).Error; err != nil {
+		common.SysError("failed to load channel priorities: " + err.Error())
+		return out
+	}
+	for _, r := range rows {
+		if r.Priority != nil {
+			out[r.Id] = *r.Priority
+		}
+	}
+	return out
 }
 
 // getCandidatesFromCache returns candidates for the given alias from the memory
@@ -138,6 +253,12 @@ func getCandidatesFromDB(group, alias string) []routeCandidate {
 	if err := dbx.DB.Where("public_model_alias = ? AND enabled = ?", alias, true).Find(&routes).Error; err != nil {
 		return nil
 	}
+	channelIds := make([]int, 0, len(routes))
+	for _, r := range routes {
+		channelIds = append(channelIds, r.ChannelId)
+	}
+	priorities := channelPrioritiesFromDB(channelIds)
+	modelOverrides := modelPriorityOverridesFromDB()
 	candidates := make([]routeCandidate, 0, len(routes))
 	for _, r := range routes {
 		candidates = append(candidates, routeCandidate{
@@ -146,6 +267,7 @@ func getCandidatesFromDB(group, alias string) []routeCandidate {
 			keyIndex:      r.KeyIndex,
 			upstreamModel: r.UpstreamModel,
 			staticWeight:  r.StaticWeight,
+			priority:      resolveRoutePriority(r.ChannelId, r.PublicModelAlias, r.UpstreamModel, priorities[r.ChannelId], modelOverrides),
 		})
 	}
 	return filterCandidatesByGroup(candidates, group, alias)
@@ -205,9 +327,10 @@ func allowedChannelsForGroupAlias(group, alias string) map[int]struct{} {
 
 // filterCandidatesByChannelStatusAndKey filters candidates by channel status (enabled),
 // key availability (multi-key status), and Advanced Custom path filtering.
-// Health selectability is NOT applied here: the P2C selector owns the eligible
-// set — cooling / hard-disabled units drop out of the duel, and a fully down
-// pool takes the faint-recall path (selector_p2c.go).
+// Health selectability is NOT applied here: the priority-weight selector owns
+// the eligible set — cooling / hard-disabled units drop out of the pool, and a
+// fully down pool returns no candidate so the relay loop waits out the
+// cooldown (selector_priority.go).
 // Modifies the slice in place and returns the filtered result.
 func filterCandidatesByChannelStatusAndKey(candidates []routeCandidate, requestPath, alias string, excludeRoutes map[RouteKey]bool) []routeCandidate {
 	if len(candidates) == 0 {
@@ -336,9 +459,9 @@ func isKeyEnabled(channel *Channel, keyIndex int) bool {
 
 // RouteScore is the full breakdown of one candidate's scheduling score, so an
 // admin query can be recomputed by hand: final == base * correction, where
-// base == routingBaseWeight(static) * quality * health. The P2C selection
-// path no longer consumes this: the struct and scoreCandidates back the
-// admin route-unit views only.
+// base == routingBaseWeight(static) * quality * health. Selection does not
+// consume this: the struct and scoreCandidates back the admin route-unit
+// views only.
 type RouteScore struct {
 	StaticWeight int
 	BaseWeight   float64
@@ -368,10 +491,10 @@ type RouteScore struct {
 // leaves the pool. Only the state machine ejects, and it does so by returning a
 // zero health multiplier.
 //
-// The returned targets map is the base-score share of each candidate. The P2C
-// selection path does not consume these values: the map and the correction
-// term back the admin route-unit views, where the share window is fed by
-// direct RecordSelection calls, not by selections.
+// The returned targets map is the base-score share of each candidate.
+// Selection does not consume these values: the map and the correction term
+// back the admin route-unit views, where the share window is fed by direct
+// RecordSelection calls, not by selections.
 func scoreCandidates(pool routestats.PoolKey, candidates []routeCandidate, alias string) (map[routestats.RouteID]RouteScore, map[routestats.RouteID]float64) {
 	cfg := routestats.GetRouteStatsSetting()
 	scores := make(map[routestats.RouteID]RouteScore, len(candidates))
@@ -466,7 +589,6 @@ func rewriteExcludeRoutesForAlias(excludeRoutes map[RouteKey]bool, alias string)
 // visited tracks aliases already on the resolution path to prevent infinite
 // recursion via fallback aliases.
 func selectRouteUnitWithPolicy(group string, alias string, requestPath string, retry int, excludeRoutes map[RouteKey]bool, inputTokens int, rnd *rand.Rand, visited map[string]struct{}) (*SelectedRoute, error) {
-	_ = retry
 	if _, ok := visited[alias]; ok {
 		return nil, nil
 	}
@@ -541,6 +663,15 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 				allowed = allowedChannelsForGroupAlias(group, alias)
 			}
 			if len(allowed) > 0 {
+				memberIds := make([]int, 0, len(matching))
+				for _, cr := range matching {
+					if _, ok := allowed[cr.ChannelId]; !ok {
+						continue
+					}
+					memberIds = append(memberIds, cr.ChannelId)
+				}
+				priorities := channelPrioritiesFor(memberIds)
+				modelOverrides := modelPriorityOverridesFromDB()
 				for _, cr := range matching {
 					if _, ok := allowed[cr.ChannelId]; !ok {
 						continue
@@ -551,6 +682,7 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 						keyIndex:      cr.KeyIndex,
 						upstreamModel: cr.UpstreamModel,
 						staticWeight:  cr.StaticWeight,
+						priority:      resolveRoutePriority(cr.ChannelId, alias, cr.UpstreamModel, priorities[cr.ChannelId], modelOverrides),
 					})
 				}
 			}
@@ -580,7 +712,7 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 			return nil, nil
 		}
 
-		selected := selectP2C(candidates, alias, ChannelHealthNow(), rnd)
+		selected := selectByPriorityWeight(candidates, alias, retry, ChannelHealthNow(), rnd)
 		if selected != nil {
 			return resolveSelectedRouteUnit(group, alias, selected)
 		}
@@ -605,7 +737,8 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 		mode = "weighted_pool"
 	}
 
-	// weighted_pool: current candidate loading/filtering/P2C exactly as before.
+	// weighted_pool: current candidate loading/filtering/priority-weight selection
+	// exactly as before.
 	var candidates []routeCandidate
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
@@ -639,8 +772,8 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 		return nil, nil
 	}
 
-	// P2C duel
-	selected := selectP2C(candidates, alias, ChannelHealthNow(), rnd)
+	// Priority tier + weighted draw: retry descends the priority tiers.
+	selected := selectByPriorityWeight(candidates, alias, retry, ChannelHealthNow(), rnd)
 	if selected == nil {
 		return nil, nil
 	}
@@ -648,7 +781,8 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 	return resolveSelectedRouteUnit(group, alias, selected)
 }
 
-// resolveSelectedRouteUnit resolves the final SelectedRoute from a P2C winner.
+// resolveSelectedRouteUnit resolves the final SelectedRoute from a selector
+// winner.
 func resolveSelectedRouteUnit(group, alias string, selected *routeCandidate) (*SelectedRoute, error) {
 	var channel *Channel
 	if common.MemoryCacheEnabled {
@@ -773,7 +907,7 @@ func (channel *Channel) GetNextEnabledKeyForIndex(keyIndex int) (string, int, *t
 }
 
 // SelectedRouteFromChannel constructs a SelectedRoute from a specific channel
-// for paths that serve real traffic without a P2C draw: channel affinity,
+// for paths that serve real traffic without a selector draw: channel affinity,
 // specific-channel requests and locked replay. Each such request is
 // attributed to the route unit's EWMA handle (its outcomes move the unit's
 // health/latency scores like any served request), but no share-window

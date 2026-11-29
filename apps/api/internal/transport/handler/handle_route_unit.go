@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -102,11 +103,12 @@ func UpdateRouteUnit(c contract.Context) {
 			})
 			return
 		}
-		// Upper bound: 1e9 (billing safety invariant)
-		if v > 1000000000 {
+		// Upper bound shared with the model-routing override (selector accumulates
+		// weights in uint; keep every entry point on the same cap).
+		if v > float64(channelpkg.MaxRouteWeight) {
 			c.JSON(http.StatusBadRequest, common.H{
 				"success": false,
-				"message": "static_weight 超出允许范围 (0-1000000000)",
+				"message": fmt.Sprintf("static_weight 超出允许范围 (0-%d)", channelpkg.MaxRouteWeight),
 			})
 			return
 		}
@@ -349,10 +351,10 @@ func SaveModelAliasDispatch(c contract.Context) {
 			})
 			return
 		}
-		if item.StaticWeight < 0 || item.StaticWeight > 1000000000 {
+		if item.StaticWeight < 0 || item.StaticWeight > channelpkg.MaxRouteWeight {
 			c.JSON(http.StatusBadRequest, common.H{
 				"success": false,
-				"message": "static_weight 超出允许范围 (0-1000000000)",
+				"message": fmt.Sprintf("static_weight 超出允许范围 (0-%d)", channelpkg.MaxRouteWeight),
 			})
 			return
 		}

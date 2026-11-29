@@ -40,7 +40,7 @@ func TestReportOutcome_PersistsAndBumpsVersion(t *testing.T) {
 // TestSettledUnitStateAgesStarvedScore pins the read-side EWMA decay: a unit
 // whose score was last updated one decay constant ago must drift back toward
 // 1.0 even though it receives no outcomes. Without this a starved unit keeps
-// its degraded score forever and loses every P2C duel.
+// its degraded score forever and the admin health views freeze on it.
 func TestSettledUnitStateAgesStarvedScore(t *testing.T) {
 	withUnitHealthDB(t)
 	cfg := freshUnitConfig()

@@ -2483,7 +2483,7 @@
     "footer.columns.related.links.oneApi": "1つのAPI",
     "footer.columns.related.title": "関連プロジェクト",
     "footer.defaultCopyright": "すべての権利を留保します。",
-    "footer.new\u0061pi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
+    "footer.newapi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "2025 年 5 月 10 日以降に追加されたチャネルの場合、デプロイ時にモデル名から「.」を削除する必要はありません",
     "For private deployments, format: https://fastgpt.run/api/openapi": "プライベートデプロイメントの場合、形式: https://fastgpt.run/api/openapi",
     "For security, existing access tokens cannot be displayed. Regenerate only when you need a new token.": "セキュリティ上、既存のアクセストークンは再表示できません。新しいトークンが必要な場合のみ再生成してください。",
@@ -6482,6 +6482,18 @@
     "Modify upstream request headers using this JSON.": "Modify upstream request headers using this JSON.",
     "Base system prompt simulates what the channel already sends; the rule is applied on top of it.": "Base system prompt simulates what the channel already sends; the rule is applied on top of it.",
     "Completion tokens": "Completion tokens",
-    "The upstream returned no content (only reasoning or an empty response).": "The upstream returned no content (only reasoning or an empty response)."
+    "The upstream returned no content (only reasoning or an empty response).": "The upstream returned no content (only reasoning or an empty response).",
+    "Failed to load model routing": "モデルルーティングの読み込みに失敗しました",
+    "Failed to reset model routing": "モデルルーティングのリセットに失敗しました",
+    "Failed to update model routing": "モデルルーティングの更新に失敗しました",
+    "Failed to update priority": "優先度の更新に失敗しました",
+    "Failed to update routing": "ルーティングの更新に失敗しました",
+    "Model priority overrides channel default": "モデル優先度がチャネル既定を上書きしています",
+    "Model priority overrides the channel default; higher priorities are tried first.": "モデル優先度はチャネル既定を上書きします。優先度が高いものから試行されます。",
+    "Model routing": "モデルルーティング",
+    "Priority updated successfully": "優先度を更新しました",
+    "Key index": "キーインデックス",
+    "No isolation recorded. Every model on this channel is routable.": "隔離の記録はありません。このチャネルの全モデルがルーティング可能です。",
+    "Per-model isolation state for:": "モデル別の隔離状態："
   }
 }

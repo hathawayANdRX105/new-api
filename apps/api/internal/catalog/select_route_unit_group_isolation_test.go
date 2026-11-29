@@ -66,7 +66,7 @@ func withGroupIsolationRouteDB(t *testing.T) *gorm.DB {
 }
 
 // seedGroupIsolationChannel writes a channel together with the ability rows and route
-// units that AddAbilities and ExpandChannelModelRoutes would produce for it, so
+// units that AddAbilities and route expansion would produce for it, so
 // the fixture cannot drift from the production write path.
 func seedGroupIsolationChannel(t *testing.T, db *gorm.DB, id int, groups []string, alias string) {
 	t.Helper()

@@ -66,7 +66,7 @@ const MODELS_SECTIONS = [
   },
   {
     id: 'routing',
-    titleKey: 'Routing',
+    titleKey: 'Alias',
     build: (settings: ModelSettings) => (
       <RoutingContent
         defaultValues={{

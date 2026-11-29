@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2, RefreshCw, PowerOff, RotateCcw, Zap } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -31,6 +31,7 @@ import {
   type ChannelModelHealthRow,
 } from '../../api'
 import { useChannels } from '../channels-provider'
+import { getModelRouting, type ModelRoutingView } from '../../api-model-routing'
 
 type RouteHealthDialogProps = {
   open: boolean
@@ -67,6 +68,7 @@ export function RouteHealthDialog({
   const { t } = useTranslation()
   const { currentRow } = useChannels()
   const [rows, setRows] = useState<ChannelModelHealthRow[]>([])
+  const [modelRouting, setModelRouting] = useState<ModelRoutingView[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [pendingRoute, setPendingRoute] = useState<string | null>(null)
 
@@ -76,11 +78,26 @@ export function RouteHealthDialog({
     if (!channelId) return
     setIsLoading(true)
     try {
-      const res = await getChannelModelHealth(channelId)
+      // Both reads go out together: they are independent, and a routing failure
+      // must not mask the health rows that already arrived.
+      const [healthRes, routingRes] = await Promise.allSettled([
+        getChannelModelHealth(channelId),
+        getModelRouting(channelId),
+      ])
+      if (healthRes.status === 'rejected') {
+        throw healthRes.reason
+      }
+      const res = healthRes.value
       if (!res.success) {
         throw new Error(res.message || t('Failed to load route health'))
       }
       setRows(res.data ?? [])
+      setModelRouting(
+        routingRes.status === 'fulfilled' ? routingRes.value.models : []
+      )
+      if (routingRes.status === 'rejected') {
+        toast.error(t('Failed to load model routing'))
+      }
     } catch (error: unknown) {
       toast.error(
         error instanceof Error ? error.message : t('Failed to load route health')
@@ -131,6 +148,11 @@ export function RouteHealthDialog({
       setPendingRoute(null)
     }
   }
+
+  const routingByModel = useMemo(
+    () => new Map(modelRouting.map((m) => [m.model, m])),
+    [modelRouting]
+  )
 
   if (!currentRow) return null
 
@@ -194,6 +216,12 @@ export function RouteHealthDialog({
                     {t('Score')}
                   </th>
                   <th className='px-3 py-2 text-left font-medium'>
+                    {t('Priority')}
+                  </th>
+                  <th className='px-3 py-2 text-left font-medium'>
+                    {t('Weight')}
+                  </th>
+                  <th className='px-3 py-2 text-left font-medium'>
                     {t('Slow start')}
                   </th>
                   <th className='px-3 py-2 text-left font-medium'>
@@ -218,6 +246,12 @@ export function RouteHealthDialog({
                       {formatCountdown(row.remaining_cooldown_ms)}
                     </td>
                     <td className='px-3 py-2'>{row.ewma_score.toFixed(2)}</td>
+                    <td className='px-3 py-2 tabular-nums'>
+                      {routingByModel.get(row.model)?.priority ?? '—'}
+                    </td>
+                    <td className='px-3 py-2 tabular-nums'>
+                      {routingByModel.get(row.model)?.weight ?? '—'}
+                    </td>
                     <td className='px-3 py-2'>
                       {row.state === 'slow_start'
                         ? `${Math.round(row.slow_start_factor * 100)}%`

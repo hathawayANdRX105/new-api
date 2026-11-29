@@ -57,7 +57,8 @@ func setupRouteUnitTestDB(t *testing.T) *gorm.DB {
 
 func seedRouteUnit(t *testing.T, db *gorm.DB, id int, alias string, channelID, weight int, enabled bool) channelpkg.ChannelModelRoute {
 	t.Helper()
-	ch := &channelpkg.Channel{Id: channelID, Name: "ch-" + alias, Type: 1, Status: 1}
+	priority := int64(channelID) // channelID doubles as the scheduling tier
+	ch := &channelpkg.Channel{Id: channelID, Name: "ch-" + alias, Type: 1, Status: 1, Priority: &priority}
 	require.NoError(t, db.Create(ch).Error)
 	route := channelpkg.ChannelModelRoute{
 		Id:               id,
@@ -138,12 +139,17 @@ func TestRouteUnit_GetRouteUnitViews_ReturnsItemsWithHealthScore(t *testing.T) {
 	// denominator of any real share. expected_share carries that intent per group
 	// instead — here both routes sit in the same group with weights 3 and 2.
 	shares := map[int]float64{}
+	priorities := map[int]int64{}
 	for _, item := range resp.Data.Items {
 		shares[item.ChannelId] = item.ExpectedShare
+		priorities[item.ChannelId] = item.ChannelPriority
 		assert.Contains(t, rec.Body.String(), "health_score")
 	}
 	assert.InDelta(t, 0.6, shares[100], 0.0001)
 	assert.InDelta(t, 0.4, shares[101], 0.0001)
+	assert.Equal(t, int64(100), priorities[100],
+		"the view must carry the serving channel's scheduling tier")
+	assert.Equal(t, int64(101), priorities[101])
 }
 
 func TestRouteUnit_ListAliases(t *testing.T) {
@@ -225,7 +231,7 @@ func TestRouteUnit_Update_WeightUpperBoundPasses(t *testing.T) {
 	db := setupRouteUnitTestDB(t)
 	seedRouteUnit(t, db, 1, "gpt-4", 100, 3, true)
 
-	rec := serveRouteUnit(t, newRouteUnitUpdateRequest(`{"static_weight":1000000000}`, 1))
+	rec := serveRouteUnit(t, newRouteUnitUpdateRequest(`{"static_weight":1000000}`, 1))
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	var resp struct {
@@ -234,14 +240,14 @@ func TestRouteUnit_Update_WeightUpperBoundPasses(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.True(t, resp.Success)
-	assert.Equal(t, 1000000000, resp.Data.StaticWeight)
+	assert.Equal(t, 1000000, resp.Data.StaticWeight)
 }
 
 func TestRouteUnit_Update_WeightUpperBoundExceeded(t *testing.T) {
 	db := setupRouteUnitTestDB(t)
 	seedRouteUnit(t, db, 1, "gpt-4", 100, 3, true)
 
-	rec := serveRouteUnit(t, newRouteUnitUpdateRequest(`{"static_weight":1000000001}`, 1))
+	rec := serveRouteUnit(t, newRouteUnitUpdateRequest(`{"static_weight":1000001}`, 1))
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	var resp struct {
@@ -250,7 +256,7 @@ func TestRouteUnit_Update_WeightUpperBoundExceeded(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.False(t, resp.Success)
-	assert.Contains(t, resp.Message, "1000000000")
+	assert.Contains(t, resp.Message, "1000000")
 }
 
 func TestRouteUnit_Update_WeightNegativeZeroValid(t *testing.T) {

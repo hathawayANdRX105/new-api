@@ -392,10 +392,9 @@ func settledUnitState(key RouteKey, nowMs int64) UnitHealthState {
 	annealUnitStreak(st, cfg, nowMs)
 	// Let an idle penalty expire even when the unit is never selected. The
 	// EWMA decay must not depend on traffic: a starved unit otherwise keeps
-	// its degraded score forever (likelihood = latency × score, and a lower
-	// score loses every duel), so it can never earn the observations that
-	// would move it. Aging here is the read-side half; applyUnitOutcome
-	// ages again before a real update.
+	// its degraded score forever and the admin health views freeze on a
+	// stale number, so it can never be seen recovering. Aging here is the
+	// read-side half; applyUnitOutcome ages again before a real update.
 	if st.ScoreUpdatedAtMs != 0 && cfg.ScoreDecayTauMs != 0 {
 		st.EwmaScore = ageUnitEwmaScore(st, cfg, nowMs)
 		st.ScoreUpdatedAtMs = nowMs
@@ -461,9 +460,10 @@ func ForceRecallUnit(key RouteKey, now time.Time) error {
 // UnitHealthScore is the score view of one unit for admin/route listings:
 // 0 while the unit is cooling or hard-disabled, otherwise the EWMA score
 // times the slow-start factor. With the health kill switch off the neutral
-// default scores 1.0 (0 only for a hard-disabled unit). The P2C selector does
-// NOT consume it — selector_p2c.go scores from one settled state per
-// candidate directly.
+// default scores 1.0 (0 only for a hard-disabled unit). Selection does not
+// consume it — the priority-weight selector gates on settled eligibility
+// only (selector_priority.go); this backs the admin route-unit views
+// (scoreCandidates).
 func UnitHealthScore(key RouteKey, now time.Time) float64 {
 	st := settledUnitState(key, now.UnixMilli())
 	if st.TerminalDisabled || st.IsCooling(now.UnixMilli()) {

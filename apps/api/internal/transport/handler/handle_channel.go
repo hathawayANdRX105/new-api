@@ -467,6 +467,13 @@ func validateChannel(channel *channelpkg.Channel, isAdd bool) error {
 		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
 	}
 
+	// Channel default weight is the fourth weight entry point; keep it on the
+	// same bound as model overrides and route units (the selector accumulates
+	// weights in uint). NULL = inherit the seed; explicit 0 = a real zero weight.
+	if channel.Weight != nil && (*channel.Weight < 0 || *channel.Weight > channelpkg.MaxRouteWeight) {
+		return fmt.Errorf("weight must be between 0 and %d", channelpkg.MaxRouteWeight)
+	}
+
 	if channel.Type == constant.ChannelTypeNewAPI && strings.TrimSpace(channel.GetBaseURL()) == "" {
 		return fmt.Errorf("New API channel base URL cannot be empty")
 	}

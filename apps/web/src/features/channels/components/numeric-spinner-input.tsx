@@ -32,6 +32,11 @@ interface NumericSpinnerInputProps {
   disabled?: boolean
   className?: string
   label?: string
+  // Accessible name for the value control. Do not reach for a wrapping <label>:
+  // the label would bind to the first labelable descendant (the minus button)
+  // and a click on the label text would silently decrement the value.
+  ariaLabel?: string
+  variant?: 'spinner' | 'plain' | 'bare'
 }
 
 export function NumericSpinnerInput({
@@ -44,6 +49,8 @@ export function NumericSpinnerInput({
   disabled = false,
   className,
   label,
+  ariaLabel,
+  variant = 'spinner',
 }: NumericSpinnerInputProps) {
   const [localValue, setLocalValue] = useState(String(value ?? 0))
   const [editing, setEditing] = useState(false)
@@ -135,17 +142,64 @@ export function NumericSpinnerInput({
   const atMin = min !== undefined && Number(localValue) <= min
   const atMax = max !== undefined && Number(localValue) >= max
 
+  if (variant === 'bare' && !editing) {
+    return (
+      <button
+        type='button'
+        onClick={handleStartEdit}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        title={localValue}
+        className={cn(
+          'h-7 w-full cursor-text truncate bg-transparent px-1 text-center font-mono text-xs tabular-nums',
+          'hover:text-foreground/80 text-foreground',
+          disabled && 'cursor-default opacity-50'
+        )}
+      >
+        {localValue}
+      </button>
+    )
+  }
+
+  if (variant === 'plain') {
+    return (
+      <input
+        type='text'
+        inputMode='numeric'
+        aria-label={ariaLabel}
+        value={localValue}
+        disabled={disabled}
+        onChange={(e) => {
+          const raw = e.target.value
+          if (raw === '' || raw === '-') { setLocalValue(raw); return }
+          if (!/^-?\d+$/.test(raw)) return
+          setLocalValue(raw)
+        }}
+        onFocus={handleStartEdit}
+        onBlur={commitValue}
+        onKeyDown={handleKeyDown}
+        className={cn(
+          'border-input bg-background h-7 w-full rounded-md border px-2 text-center font-mono text-xs tabular-nums outline-none',
+          'focus:ring-primary/30 focus:border-primary focus:ring-1',
+          disabled && 'cursor-default opacity-50'
+        )}
+      />
+    )
+  }
+
   return (
-    <div className={cn('inline-flex items-center', className)}>
+    <div className={cn('relative inline-flex items-center', className)}>
       {label && (
         <Label className='text-muted-foreground mr-1.5 text-xs'>{label}</Label>
       )}
       <div
         onBlur={handleControlBlur}
         className={cn(
-          'group/spinner border-input inline-flex h-7 items-center gap-0 rounded-md border transition-colors',
-          !disabled && 'hover:bg-muted/60',
-          editing && 'bg-muted/60 ring-primary/30 ring-1'
+          'group/spinner inline-flex h-7 items-center gap-0 transition-colors',
+          variant !== 'bare' && 'border-input rounded-md border',
+          !disabled && variant !== 'bare' && 'hover:bg-muted/60',
+          editing && variant !== 'bare' && 'bg-muted/60 ring-primary/30 ring-1',
+          variant === 'bare' && editing && 'absolute right-0 top-1/2 z-20 -translate-y-1/2 justify-between bg-transparent',
         )}
       >
         <button
@@ -156,6 +210,7 @@ export function NumericSpinnerInput({
           disabled={disabled || atMin}
           className={cn(
             'text-muted-foreground/0 group-hover/spinner:text-muted-foreground flex h-7 w-6 shrink-0 items-center justify-center rounded-l-md transition-colors',
+            variant === 'bare' && editing && 'text-muted-foreground w-5 px-0',
             !disabled &&
               !atMin &&
               'group-hover/spinner:hover:text-foreground group-hover/spinner:hover:bg-muted',
@@ -169,11 +224,12 @@ export function NumericSpinnerInput({
           <input
             ref={inputRef}
             type='text'
+            aria-label={ariaLabel}
             value={localValue}
             onChange={handleInputChange}
             onBlur={commitValue}
             onKeyDown={handleKeyDown}
-            className='h-7 w-10 bg-transparent text-center font-mono text-sm outline-none'
+            className='h-7 w-12 shrink-0 bg-transparent text-center font-mono text-xs tabular-nums outline-none'
             autoFocus
           />
         ) : (
@@ -181,9 +237,10 @@ export function NumericSpinnerInput({
             type='button'
             onClick={handleStartEdit}
             disabled={disabled}
+            aria-label={ariaLabel}
             title={localValue}
             className={cn(
-              'h-7 min-w-8 max-w-16 cursor-text truncate px-1 text-center font-mono text-sm tabular-nums',
+              'h-7 w-12 shrink-0 cursor-text truncate px-0 text-center font-mono text-xs tabular-nums',
               disabled && 'cursor-default opacity-50'
             )}
           >
@@ -199,6 +256,7 @@ export function NumericSpinnerInput({
           disabled={disabled || atMax}
           className={cn(
             'text-muted-foreground/0 group-hover/spinner:text-muted-foreground flex h-7 w-6 shrink-0 items-center justify-center rounded-r-md transition-colors',
+            variant === 'bare' && editing && 'text-muted-foreground w-5 px-0',
             !disabled &&
               !atMax &&
               'group-hover/spinner:hover:text-foreground group-hover/spinner:hover:bg-muted',

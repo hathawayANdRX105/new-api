@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"sync"
 	"time"
 
@@ -213,146 +212,11 @@ func (l *localHealthManager) recordRequestAttempts(attempts []ChannelAttempt, wi
 	}
 }
 
-func (l *localHealthManager) recordOutcome(channelID int, success bool) {
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled {
-		return
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	state, ok := l.states[channelID]
-	if !ok {
-		state = &ChannelHealthState{
-			EwmaScore:       DefaultScore,
-			RequestCount:    0,
-			UnauthorizedRun: 0,
-		}
-		l.states[channelID] = state
-	}
-
-	state.RequestCount++
-
-	if !success {
-		state.RampExited = true
-	}
-
-	if state.RequestCount <= cfg.MinRequests {
-		return
-	}
-
-	outcome := 0.0
-	if success {
-		outcome = 1.0
-	}
-
-	state.EwmaScore = cfg.Alpha*outcome + (1-cfg.Alpha)*state.EwmaScore
-	if state.EwmaScore < cfg.MinScore {
-		state.EwmaScore = cfg.MinScore
-	}
-}
-
-func (l *localHealthManager) routingWeight(channelID int, baseWeight uint, bypassCooldown bool) float64 {
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled {
-		return float64(baseWeight)
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	state, ok := l.states[channelID]
-	if !ok {
-		return float64(baseWeight)
-	}
-
-	now := ChannelHealthNow()
-	if !state.CooldownUntil.IsZero() {
-		if state.CooldownUntil.After(now) {
-			if !bypassCooldown {
-				return 0
-			}
-		} else {
-			l.finishCooldownLocked(state)
-		}
-	}
-
-	return float64(baseWeight) * state.EwmaScore * slowStartFactor(state, cfg.MinRequests)
-}
-
 func (l *localHealthManager) reset() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.states = make(map[int]*ChannelHealthState)
 }
-
-func (l *localHealthManager) getScore(channelID int) float64 {
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled {
-		return DefaultScore
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	state, ok := l.states[channelID]
-	if !ok {
-		return DefaultScore
-	}
-	return state.EwmaScore
-}
-
-func (l *localHealthManager) filterCoolingChannels(channelIDs []int, maxEjectionPercent int) map[int]bool {
-	ejected := make(map[int]bool)
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled || maxEjectionPercent <= 0 {
-		return ejected
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	now := ChannelHealthNow()
-
-	var cooling []int
-	for _, id := range channelIDs {
-		state, ok := l.states[id]
-		if !ok || state.CooldownUntil.IsZero() {
-			continue
-		}
-		if !state.CooldownUntil.After(now) {
-			l.finishCooldownLocked(state)
-			continue
-		}
-		cooling = append(cooling, id)
-	}
-	if len(cooling) == 0 {
-		return ejected
-	}
-
-	if len(cooling) == len(channelIDs) || maxEjectionPercent >= 100 {
-		for _, id := range cooling {
-			ejected[id] = true
-		}
-		return ejected
-	}
-
-	sort.Ints(cooling)
-
-	ejectLimit := len(channelIDs) * maxEjectionPercent / 100
-	if ejectLimit < 1 {
-		ejectLimit = 1
-	}
-	if ejectLimit > len(cooling) {
-		ejectLimit = len(cooling)
-	}
-	for _, id := range cooling[:ejectLimit] {
-		ejected[id] = true
-	}
-	return ejected
-}
-
 func (l *localHealthManager) snapshotCooldownState(channelID int) (CooldownStateSnapshot, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -113,7 +113,7 @@ func TestGetChannelReusesRouteResolvedByDistribute(t *testing.T) {
 		{ChannelID: channelID, KeyIndex: 0, UpstreamModel: alias}: 0.5,
 	}
 	cfg := routestats.GetRouteStatsSetting()
-	// Baseline share entry: P2C selection records no opportunities, so the
+	// Baseline share entry: selection records no opportunities, so the
 	// fixture records exactly one entry itself.
 	routestats.ResetShares()
 	routestats.RecordSelection(pool, selected, targets, cfg)

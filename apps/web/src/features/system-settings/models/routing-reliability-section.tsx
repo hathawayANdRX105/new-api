@@ -513,10 +513,7 @@ export function RoutingReliabilitySection({
   return (
     <SettingsSection title={t('Routing Reliability')}>
       <Form {...form}>
-        <SettingsForm
-          onSubmit={form.handleSubmit(onSubmit)}
-          className='rounded-xl bg-card-surface p-4 backdrop-blur-card'
-        >
+        <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}

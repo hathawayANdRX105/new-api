@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -265,105 +264,6 @@ func (h *HealthStore) RecordRequestAttempts(attempts []ChannelAttempt, winnerID 
 	}
 }
 
-// RecordOutcome updates the EWMA score for a channel after a request (legacy API).
-// success=true means the request succeeded; false means it failed.
-// The kill switch is checked: if disabled, the method returns immediately.
-func (h *HealthStore) RecordOutcome(channelID int, success bool) {
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled {
-		return
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	state, ok := h.states[channelID]
-	if !ok {
-		state = &ChannelHealthState{
-			EwmaScore:       DefaultScore,
-			RequestCount:    0,
-			UnauthorizedRun: 0,
-		}
-		h.states[channelID] = state
-	}
-
-	state.RequestCount++
-
-	// A real failure ends the warm-up ramp immediately.
-	if !success {
-		state.RampExited = true
-	}
-
-	// Don't update EWMA until we have enough data; trust the channel.
-	if state.RequestCount <= cfg.MinRequests {
-		return
-	}
-
-	outcome := 0.0
-	if success {
-		outcome = 1.0
-	}
-
-	state.EwmaScore = cfg.Alpha*outcome + (1-cfg.Alpha)*state.EwmaScore
-	if state.EwmaScore < cfg.MinScore {
-		state.EwmaScore = cfg.MinScore
-	}
-}
-
-// slowStartFactor scales a channel's routing weight during its warm-up window.
-// Caller must hold h.mu.
-func slowStartFactor(state *ChannelHealthState, minRequests int) float64 {
-	if minRequests <= 0 || state.RampExited {
-		return 1.0
-	}
-	if state.RampPending {
-		return 1.0 / float64(minRequests)
-	}
-	if state.RequestCount == 0 || state.RequestCount >= minRequests {
-		return 1.0
-	}
-	return float64(state.RequestCount) / float64(minRequests)
-}
-
-// EffectiveWeight returns the routing weight for a channel, scaled by its EWMA
-// health score and slow-start factor. A channel in live cooldown weighs zero.
-func (h *HealthStore) EffectiveWeight(channelID int, baseWeight uint) float64 {
-	return h.RoutingWeight(channelID, baseWeight, false)
-}
-
-// RoutingWeight is the shared health/cooldown weight path. EffectiveWeight calls
-// it with bypassCooldown=false. Selectors call it with true for cooling
-// candidates deliberately retained by the max-ejection cap.
-func (h *HealthStore) RoutingWeight(channelID int, baseWeight uint, bypassCooldown bool) float64 {
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled {
-		return float64(baseWeight)
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	state, ok := h.states[channelID]
-	if !ok {
-		return float64(baseWeight) // no history = full health, no ramp to apply
-	}
-
-	now := ChannelHealthNow()
-	if !state.CooldownUntil.IsZero() {
-		if state.CooldownUntil.After(now) {
-			if !bypassCooldown {
-				return 0
-			}
-		} else {
-			// Expired: finish it lazily so the recovered channel re-enters the
-			// slow-start curve on this very selection.
-			finishCooldownLocked(state)
-		}
-	}
-
-	return float64(baseWeight) * state.EwmaScore * slowStartFactor(state, cfg.MinRequests)
-}
-
 // CooldownDuration computes the sliding cooldown duration.
 func CooldownDuration(cfg *ChannelHealthSetting, priorActivations int) time.Duration {
 	base, max := cfg.CooldownBaseSeconds, cfg.CooldownMaxSeconds
@@ -415,76 +315,6 @@ func (h *HealthStore) Reset() {
 	h.states = make(map[int]*ChannelHealthState)
 }
 
-// GetScore returns the current EWMA score for diagnostics.
-func (h *HealthStore) GetScore(channelID int) float64 {
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled {
-		return DefaultScore
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	state, ok := h.states[channelID]
-	if !ok {
-		return DefaultScore
-	}
-	return state.EwmaScore
-}
-
-// FilterCoolingChannels reports which of channelIDs must be removed from a
-// priority tier because they are in a live cooldown.
-func (h *HealthStore) FilterCoolingChannels(channelIDs []int, maxEjectionPercent int) map[int]bool {
-	ejected := make(map[int]bool)
-	cfg := GetChannelHealthSetting()
-	if cfg == nil || !cfg.Enabled || maxEjectionPercent <= 0 {
-		return ejected
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	now := ChannelHealthNow()
-
-	var cooling []int
-	for _, id := range channelIDs {
-		state, ok := h.states[id]
-		if !ok || state.CooldownUntil.IsZero() {
-			continue
-		}
-		if !state.CooldownUntil.After(now) {
-			finishCooldownLocked(state)
-			continue
-		}
-		cooling = append(cooling, id)
-	}
-	if len(cooling) == 0 {
-		return ejected
-	}
-
-	// Fully cooling tier, or an operator asking for total ejection: drop all.
-	if len(cooling) == len(channelIDs) || maxEjectionPercent >= 100 {
-		for _, id := range cooling {
-			ejected[id] = true
-		}
-		return ejected
-	}
-
-	sort.Ints(cooling)
-
-	ejectLimit := len(channelIDs) * maxEjectionPercent / 100 // floor
-	if ejectLimit < 1 {
-		ejectLimit = 1
-	}
-	if ejectLimit > len(cooling) {
-		ejectLimit = len(cooling)
-	}
-	for _, id := range cooling[:ejectLimit] {
-		ejected[id] = true
-	}
-	return ejected
-}
-
 // SnapshotCooldownStateForTest returns the tracked state of one channel for testing.
 func (h *HealthStore) SnapshotCooldownStateForTest(channelID int) (CooldownStateSnapshot, bool) {
 	h.mu.Lock()
@@ -510,13 +340,8 @@ func init() {
 		ClassifyOutcome:        hClassifyOutcome,
 		RecordChannelOutcome:   hRecordChannelOutcome,
 		RecordRequestAttempts:  hRecordRequestAttempts,
-		RecordOutcome:          hRecordOutcome,
-		EffectiveWeight:        hEffectiveWeight,
-		RoutingWeight:          hRoutingWeight,
 		BridgeCooldownDuration: CooldownDuration,
 		Reset:                  hReset,
-		GetScore:               hGetScore,
-		FilterCoolingChannels:  hFilterCoolingChannels,
 		SnapshotCooldownState:  hSnapshotCooldownState,
 		ResetForTest:           ResetHealthStoreForTest,
 	})
@@ -554,28 +379,8 @@ func hRecordRequestAttempts(attempts []ChannelAttempt, winnerID int, winnerModel
 	GetHealthStore().RecordRequestAttempts(attempts, winnerID, winnerModel, succeeded)
 }
 
-func hRecordOutcome(channelID int, success bool) {
-	GetHealthStore().RecordOutcome(channelID, success)
-}
-
-func hEffectiveWeight(channelID int, baseWeight uint) float64 {
-	return GetHealthStore().EffectiveWeight(channelID, baseWeight)
-}
-
-func hRoutingWeight(channelID int, baseWeight uint, bypassCooldown bool) float64 {
-	return GetHealthStore().RoutingWeight(channelID, baseWeight, bypassCooldown)
-}
-
 func hReset() {
 	GetHealthStore().Reset()
-}
-
-func hGetScore(channelID int) float64 {
-	return GetHealthStore().GetScore(channelID)
-}
-
-func hFilterCoolingChannels(channelIDs []int, maxEjectionPercent int) map[int]bool {
-	return GetHealthStore().FilterCoolingChannels(channelIDs, maxEjectionPercent)
 }
 
 func hSnapshotCooldownState(channelID int) (CooldownStateSnapshot, bool) {

@@ -61,9 +61,12 @@ func seedLegacyAbilityColumns(t *testing.T, rows map[int]int) {
 	}
 }
 
-// seedLegacyWeightColumn re-creates the pre-cleanup shape: the current channels
-// table no longer carries a weight column, so an upgrading instance is simulated
-// by adding it back and writing values straight through SQL.
+// seedLegacyWeightColumn simulates an upgrading instance: channels.weight is a
+// live column today, but a pre-cleanup deployment carries tuned values there that
+// the route rows have never seen, so the migration reads them before retiring the
+// two abilities columns. channels.priority is deliberately absent: the struct
+// declares it again, so a real deployment's AutoMigrate owns that column and the
+// migration must never touch it.
 func seedLegacyWeightColumn(t *testing.T, weights map[int]int) {
 	t.Helper()
 	require.NoError(t, DB.Exec("ALTER TABLE channels ADD COLUMN weight integer DEFAULT 0").Error)
@@ -124,8 +127,9 @@ func TestCarryOverChannelWeightPreservesTunedRoutes(t *testing.T) {
 }
 
 // TestDropLegacySchedulingColumnsIsIdempotent pins that a restart cannot fail on
-// columns a previous boot already removed, and that a fresh install with no legacy
-// columns at all is a clean no-op.
+// columns a previous boot already removed, and that the live channels.weight
+// column survives every boot — it is the channel default again, not a legacy
+// artifact.
 func TestDropLegacySchedulingColumnsIsIdempotent(t *testing.T) {
 	cleanup := withRouteDB(t)
 	defer cleanup()
@@ -134,10 +138,11 @@ func TestDropLegacySchedulingColumnsIsIdempotent(t *testing.T) {
 	require.True(t, columnExists("channels", "weight"), "fixture must start with the legacy column")
 
 	require.NoError(t, DropLegacySchedulingColumns())
-	assert.False(t, columnExists("channels", "weight"), "first run drops the column")
+	assert.True(t, columnExists("channels", "weight"),
+		"channels.weight is a live channel default and must survive the migration")
 
 	require.NoError(t, DropLegacySchedulingColumns(), "second run must be a no-op, not an error")
-	assert.False(t, columnExists("channels", "weight"))
+	assert.True(t, columnExists("channels", "weight"))
 }
 
 // TestDropLegacySchedulingColumnsDropsIndexedAbilityColumns is the regression for
@@ -207,5 +212,38 @@ func TestCarryOverSkippedWithoutRouteTable(t *testing.T) {
 
 	require.NoError(t, carryOverChannelWeightToRoutes())
 	require.NoError(t, DropLegacySchedulingColumns(), "the legacy column must still be droppable")
-	assert.False(t, columnExists("channels", "weight"))
+	assert.True(t, columnExists("channels", "weight"),
+		"channels.weight is a live channel default and must survive the migration")
+}
+
+// TestCarryOverRunsOnlyWhileLegacyMarkerSurvives pins the one-time contract: the
+// carry-over is driven by abilities.weight (the upgrading instance's marker), so
+// once the marker is retired a restart must not rewrite route rows that the
+// operator has tuned back to the seed value.
+func TestCarryOverRunsOnlyWhileLegacyMarkerSurvives(t *testing.T) {
+	cleanup := withRouteDB(t)
+	defer cleanup()
+
+	seedLegacyAbilityColumns(t, map[int]int{1: 40})
+	seedLegacyWeightColumn(t, map[int]int{1: 25})
+	seedRoute(t, "default", 1, legacyRouteSeedWeight)
+
+	require.NoError(t, DropLegacySchedulingColumns())
+	weightOf := func() int {
+		var weight int
+		require.NoError(t, DB.Raw(
+			"SELECT static_weight FROM channel_model_routes WHERE `group` = 'default' AND channel_id = 1",
+		).Scan(&weight).Error)
+		return weight
+	}
+	require.Equal(t, 25, weightOf(), "the marker run carries the tuned channel weight")
+
+	// The operator retunes this unit back to the seed value, then the instance
+	// restarts: no abilities.weight marker remains, so the row must survive.
+	require.NoError(t, DB.Exec(
+		"UPDATE channel_model_routes SET static_weight = ? WHERE channel_id = 1",
+		legacyRouteSeedWeight).Error)
+	require.NoError(t, DropLegacySchedulingColumns())
+	assert.Equal(t, legacyRouteSeedWeight, weightOf(),
+		"a restart without the legacy marker must not rewrite route weights")
 }

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { isAxiosError } from "axios";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -29,37 +30,27 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Combobox } from "@/components/ui/combobox";
 import { Switch } from "@/components/ui/switch";
-import { Separator } from "@/components/ui/separator";
 import { Loader2, RefreshCw, GripVertical, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 
 import { SettingsSection } from "../components/settings-section";
+import { updateModelRouting } from "@/features/channels/api-model-routing";
+import { NumericSpinnerInput } from "@/features/channels/components/numeric-spinner-input";
 import {
   getRouteUnitAliases,
   getRouteUnits,
   updateRouteUnit,
   getDispatchPolicy,
   getContextRoutes,
-  saveModelAliasDispatch,
   type RouteUnitAliasSummary,
   type RouteUnitView,
   type DispatchMode,
   type ContextRoute,
 } from "./api-route-units";
-import { NumericSpinnerInput } from "@/features/channels/components/numeric-spinner-input";
 import { formatLatency } from "@/features/performance-metrics/lib/format";
 
 interface RouteUnitsSectionProps {
@@ -75,46 +66,70 @@ interface ContextIntervalDraft {
 
 export function RouteUnitsSection({}: RouteUnitsSectionProps) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [aliases, setAliases] = useState<RouteUnitAliasSummary[]>([]);
-  const [selectedAlias, setSelectedAlias] = useState<string>("");
+  const [policyAlias, setPolicyAlias] = useState<string>("");
   const [routeUnits, setRouteUnits] = useState<RouteUnitView[]>([]);
   const [loadingAliases, setLoadingAliases] = useState(true);
   const [loadingUnits, setLoadingUnits] = useState(false);
   const [savingIds, setSavingIds] = useState<Set<number>>(new Set());
+  const [channelSearch, setChannelSearch] = useState("");
+  const [selectedChannelIds, setSelectedChannelIds] = useState<Set<number>>(
+    () => new Set(),
+  );
   // Dispatch policy / context-range state
   const [dispatchMode, setDispatchMode] =
     useState<DispatchMode>("weighted_pool");
-  const [fallbackAlias, setFallbackAlias] = useState<string>("");
-  const [policyLoading, setPolicyLoading] = useState(false);
   const [contextRoutes, setContextRoutes] = useState<ContextRoute[]>([]);
   const [contextLoading, setContextLoading] = useState(false);
-  const [savingPolicy, setSavingPolicy] = useState(false);
   const [drafts, setDrafts] = useState<ContextIntervalDraft[]>([]);
+  const [reloadToken, setReloadToken] = useState(0);
+  // Dispatch configuration is per alias; the flat view only filters channels.
+  const policyUnits = useMemo(
+    () => routeUnits.filter((unit) => unit.public_model_alias === policyAlias),
+    [routeUnits, policyAlias],
+  );
+  const allUnitsById = useMemo(
+    () => new Map(routeUnits.map((unit) => [unit.id, unit])),
+    [routeUnits],
+  );
+  const unitById = useMemo(
+    () => new Map(policyUnits.map((unit) => [unit.id, unit])),
+    [policyUnits],
+  );
+  const unitByRoute = useMemo(() => {
+    const map = new Map<string, RouteUnitView>();
+    for (const unit of policyUnits) {
+      map.set(`${unit.channel_id}:${unit.key_index}:${unit.upstream_model}`, unit);
+    }
+    return map;
+  }, [policyUnits]);
+
   // Load aliases on mount
   useEffect(() => {
     const loadAliases = async () => {
       try {
         const data = await getRouteUnitAliases();
         setAliases(data);
-        if (data.length > 0 && !selectedAlias) {
-          setSelectedAlias(data[0].alias);
+        if (data.length > 0) {
+          setPolicyAlias((prev) => (prev === "" ? data[0].alias : prev));
         }
       } catch (error) {
-        toast.error(t("Failed to load route unit aliases"));
+        toast.error(tRef.current("Failed to load route unit aliases"));
         console.error(error);
       } finally {
         setLoadingAliases(false);
       }
     };
     loadAliases();
-  }, [t]);
+  }, []);
 
-  // Load route units when alias changes, or when the operator asks for fresh
-  // runtime numbers. The EWMA and share figures move with live traffic, so a
-  // reload is the only way to see the effect of a weight change.
-  const [reloadToken, setReloadToken] = useState(0);
+  // Every alias contributes units to the channel-flat table. EWMA and share
+  // figures move with traffic, so a reload is the only way to refresh them.
   useEffect(() => {
-    if (!selectedAlias) {
+    if (aliases.length === 0) {
+      setLoadingUnits(false);
       setRouteUnits([]);
       return;
     }
@@ -123,13 +138,21 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
     const loadUnits = async () => {
       setLoadingUnits(true);
       try {
-        const data = await getRouteUnits(selectedAlias);
+        const responses = await Promise.all(
+          aliases.map((alias) => getRouteUnits(alias.alias)),
+        );
         if (!cancelled) {
-          setRouteUnits(data.items);
+          const items = responses.flatMap((response) => response.items);
+          setRouteUnits(items);
+          // The debounce rollback rolls back to the last server-confirmed
+          // value, so the confirmed set must refresh with every load.
+          confirmedWeights.current = new Map(
+            items.map((unit) => [unit.id, unit.static_weight]),
+          );
         }
       } catch (error) {
         if (!cancelled) {
-          toast.error(t("Failed to load route units"));
+          toast.error(tRef.current("Failed to load route units"));
           console.error(error);
         }
       } finally {
@@ -142,52 +165,47 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
     return () => {
       cancelled = true;
     };
-  }, [selectedAlias, reloadToken, t]);
+  }, [aliases, reloadToken]);
 
-  // Load dispatch policy and context routes when alias changes so the strategy
-  // selector and interval editor reflect the persisted configuration.
+  // Load dispatch policy and context routes when the policy alias changes so
+  // the strategy selector and interval editor reflect the saved configuration.
   useEffect(() => {
-    if (!selectedAlias) {
+    if (!policyAlias) {
       setContextRoutes([]);
       setDrafts([]);
       setDispatchMode("weighted_pool");
-      setFallbackAlias("");
+      setContextLoading(false);
       return;
     }
 
     let cancelled = false;
     const loadPolicyAndRoutes = async () => {
-      setPolicyLoading(true);
       setContextLoading(true);
       try {
         const [policy, routesResp] = await Promise.all([
-          getDispatchPolicy(selectedAlias),
-          getContextRoutes(selectedAlias),
+          getDispatchPolicy(policyAlias),
+          getContextRoutes(policyAlias),
         ]);
         if (cancelled) return;
         setDispatchMode((policy.mode as DispatchMode) || "weighted_pool");
-        setFallbackAlias(policy.fallback_alias ?? "");
         setContextRoutes(routesResp?.items ?? []);
       } catch (error) {
         if (!cancelled) {
-          const status = (error as { response?: { status?: number } })?.response
-            ?.status;
+          const status = isAxiosError(error) ? error.response?.status : undefined;
           if (status === 404) {
             toast.error(
-              t("Backend not updated: dispatch policy endpoint unavailable"),
+              tRef.current("Backend not updated: dispatch policy endpoint unavailable"),
             );
             setDispatchMode("weighted_pool");
-            setFallbackAlias("");
             setContextRoutes([]);
             setDrafts([]);
           } else {
-            toast.error(t("Failed to load dispatch policy"));
+            toast.error(tRef.current("Failed to load dispatch policy"));
           }
           console.error(error);
         }
       } finally {
         if (!cancelled) {
-          setPolicyLoading(false);
           setContextLoading(false);
         }
       }
@@ -196,10 +214,16 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
     return () => {
       cancelled = true;
     };
-  }, [selectedAlias, t]);
+  }, [policyAlias]);
 
   // Reconstruct interval drafts whenever context routes or route units change.
+  const draftSeedRef = useRef("");
   useEffect(() => {
+    const seed = `${contextRoutes
+      .map((r) => `${r.id}:${r.context_min}:${r.context_max}:${r.sort_order}`)
+      .join("|")}::${policyUnits.map((u) => u.id).join(",")}`;
+    if (draftSeedRef.current === seed) return;
+    draftSeedRef.current = seed;
     const groups = new Map<
       string,
       {
@@ -220,11 +244,8 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
         });
       }
       const g = groups.get(key)!;
-      const unit = routeUnits.find(
-        (u) =>
-          u.channel_id === r.channel_id &&
-          u.key_index === r.key_index &&
-          u.upstream_model === r.upstream_model,
+      const unit = unitByRoute.get(
+        `${r.channel_id}:${r.key_index}:${r.upstream_model}`,
       );
       if (unit) g.ids.add(unit.id);
       g.routes.push(r);
@@ -236,20 +257,17 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
           .sort((a, b) => a.sort_order - b.sort_order)
           .map(
             (r) =>
-              routeUnits.find(
-                (u) =>
-                  u.channel_id === r.channel_id &&
-                  u.key_index === r.key_index &&
-                  u.upstream_model === r.upstream_model,
+              unitByRoute.get(
+                `${r.channel_id}:${r.key_index}:${r.upstream_model}`,
               )?.id,
           )
           .filter((id): id is number => id !== undefined);
         // Only enabled route units remain in the fallback order.
         const enabledOrdered = orderedIds.filter(
-          (id) => routeUnits.find((u) => u.id === id)?.enabled,
+          (id) => unitById.get(id)?.enabled,
         );
         const selectedEnabled = Array.from(g.ids).filter(
-          (id) => routeUnits.find((u) => u.id === id)?.enabled,
+          (id) => unitById.get(id)?.enabled,
         );
         const fallbackOrder = [...new Set(enabledOrdered)];
         for (const id of selectedEnabled) {
@@ -264,52 +282,153 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
       },
     );
     setDrafts(nextDrafts);
-  }, [contextRoutes, routeUnits]);
+  }, [contextRoutes, policyUnits, unitById, unitByRoute]);
 
-  // Alias options for the searchable selector. With dozens of aliases a plain
-  // dropdown is unusable, so the label carries the route count and the combobox
-  // filters by typing.
-  const aliasOptions = useMemo(
-    () =>
-      aliases.map((alias) => ({
-        value: alias.alias,
-        label: `${alias.alias} · ${alias.route_count} ${
-          alias.route_count === 1 ? t("route") : t("routes")
-        }`,
-      })),
-    [aliases, t],
-  );
-
-  // Live totals for the selected alias, computed from the rows on screen so they
-  // always agree with what is displayed. A route weighing 10x+ below the pool's
-  // strongest peer is almost always a stray edit: it keeps serving but its share
-  // collapses toward zero, which looks like an outage from the outside.
-  const summary = useMemo(() => {
-    const enabled = routeUnits.filter((u) => u.enabled);
-    const poolMaxWeight = enabled.reduce(
-      (max, u) => Math.max(max, u.static_weight),
-      0,
+  // Chips list every channel with routes, even while a search or selection is
+  // active, so the operator can always switch the filter.
+  const channelOptions = useMemo(() => {
+    const byId = new Map<number, { channelId: number; name: string }>();
+    for (const unit of routeUnits) {
+      if (!byId.has(unit.channel_id)) {
+        byId.set(unit.channel_id, {
+          channelId: unit.channel_id,
+          name: unit.channel_name,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => a.channelId - b.channelId,
     );
-    return {
-      total: routeUnits.length,
-      enabled: enabled.length,
-      totalWeight: enabled.reduce((sum, u) => sum + u.static_weight, 0),
-      degraded: routeUnits.filter((u) => u.enabled && u.health_multiplier < 1)
-        .length,
-      unsampled: routeUnits.filter((u) => u.sample_count === 0).length,
-      lopsided: new Set(
-        enabled
-          .filter(
-            (u) => poolMaxWeight > 0 && u.static_weight * 10 <= poolMaxWeight,
-          )
-          .map((u) => u.id),
-      ),
-    };
   }, [routeUnits]);
+
+  // One card per channel; within it the routes keep the original table. Search
+  // and the channel chips filter cards, not individual rows.
+  const aliasGroups = useMemo(() => {
+    const byAlias = new Map<
+      string,
+      {
+        alias: string;
+        units: RouteUnitView[];
+      }
+    >();
+    for (const unit of routeUnits) {
+      let group = byAlias.get(unit.public_model_alias);
+      if (!group) {
+        group = { alias: unit.public_model_alias, units: [] };
+        byAlias.set(unit.public_model_alias, group);
+      }
+      group.units.push(unit);
+    }
+
+    const query = channelSearch.trim().toLowerCase();
+    // Channel chips still filter: only units of the selected channels remain,
+    // then the remaining units are grouped by their public model alias.
+    const selected = selectedChannelIds;
+    return Array.from(byAlias.values())
+      .map((group) => ({
+        ...group,
+        units: group.units.filter((unit) => {
+          if (selected.size > 0 && !selected.has(unit.channel_id)) return false;
+          if (!query) return true;
+          return (
+            unit.channel_name.toLowerCase().includes(query) ||
+            String(unit.channel_id).includes(query) ||
+            unit.upstream_model.toLowerCase().includes(query) ||
+            group.alias.toLowerCase().includes(query)
+          );
+        }),
+      }))
+      .filter((group) => group.units.length > 0)
+      .sort((a, b) => a.alias.localeCompare(b.alias));
+  }, [routeUnits, channelSearch, selectedChannelIds]);
+
+  // Totals are derived from the rows on screen so the badges cannot disagree
+  // with the table. A route weighing 10x+ below its channel's strongest peer is
+  // almost always a stray edit: it keeps serving but its share collapses.
+  const summarizeUnits = (units: RouteUnitView[]) => {
+    const enabled: RouteUnitView[] = [];
+    const lopsided = new Set<number>();
+    let totalWeight = 0;
+    let degraded = 0;
+    let unsampled = 0;
+    let poolMaxWeight = 0;
+    for (const unit of units) {
+      if (unit.sample_count === 0) unsampled++;
+      if (!unit.enabled) continue;
+      enabled.push(unit);
+      totalWeight += unit.static_weight;
+      if (unit.health_multiplier < 1) degraded++;
+      if (unit.static_weight > poolMaxWeight) poolMaxWeight = unit.static_weight;
+    }
+    if (poolMaxWeight > 0) {
+      for (const unit of enabled) {
+        if (unit.static_weight * 10 <= poolMaxWeight) lopsided.add(unit.id);
+      }
+    }
+    return {
+      total: units.length,
+      enabled: enabled.length,
+      totalWeight,
+      degraded,
+      unsampled,
+      lopsided,
+    };
+  };
+
+  const toggleChannel = (channelId: number) => {
+    setSelectedChannelIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(channelId)) next.delete(channelId);
+      else next.add(channelId);
+      return next;
+    });
+  };
+  const debounceTimers = useRef<Map<number, NodeJS.Timeout>>(new Map());
+  const pendingWeights = useRef<Map<number, number>>(new Map());
+  // Last server-confirmed weight per unit: the rollback baseline for the
+  // debounced weight save. allUnitsById already reflects optimistic edits, so
+  // it cannot tell a failed PUT what the server last accepted.
+  const confirmedWeights = useRef<Map<number, number>>(new Map());
+
+  const handlePriorityChange = async (unit: RouteUnitView, newPriority: number) => {
+    const original = unit.model_priority;
+    setRouteUnits((prev) =>
+      prev.map((u) =>
+        u.id === unit.id
+          ? { ...u, model_priority: newPriority, priority_override: true }
+          : u,
+      ),
+    );
+    setSavingIds((prev) => new Set(prev).add(unit.id));
+    try {
+      await updateModelRouting({
+        channel_id: unit.channel_id,
+        model: unit.public_model_alias,
+        priority: newPriority,
+      });
+      toast.success(t("Priority updated successfully"));
+    } catch (error) {
+      setRouteUnits((prev) =>
+        prev.map((u) =>
+          u.id === unit.id
+            ? { ...u, model_priority: original, priority_override: unit.priority_override }
+            : u,
+        ),
+      );
+      toast.error(t("Failed to update priority"));
+      console.error(error);
+    } finally {
+      setSavingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(unit.id);
+        return next;
+      });
+    }
+  };
 
   const handleWeightChange = async (id: number, newWeight: number) => {
     // Capture original weight for potential rollback
-    const unit = routeUnits.find((u) => u.id === id);
+    const unit = allUnitsById.get(id);
     if (!unit) return;
     const originalWeight = unit.static_weight;
 
@@ -324,21 +443,24 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
       prev.map((u) => (u.id === id ? { ...u, static_weight: newWeight } : u)),
     );
 
-    // Mark as saving
-    setSavingIds((prev) => new Set(prev).add(id));
-
+    pendingWeights.current.set(id, newWeight);
     const timer = setTimeout(async () => {
       debounceTimers.current.delete(id);
+      pendingWeights.current.delete(id);
+      setSavingIds((prev) => new Set(prev).add(id));
       try {
         await updateRouteUnit(id, { static_weight: newWeight });
+        confirmedWeights.current.set(id, newWeight);
         toast.success(t("Weight updated successfully"));
       } catch (error) {
-        // Rollback only the affected row using captured original weight
-        setRouteUnits((prev) =>
-          prev.map((u) =>
-            u.id === id ? { ...u, static_weight: originalWeight } : u,
-          ),
-        );
+        // Roll back only when no newer edit is pending for this unit; a newer
+        // pending edit owns the row until its own PUT resolves.
+        if (!pendingWeights.current.has(id)) {
+          const confirmed = confirmedWeights.current.get(id) ?? originalWeight;
+          setRouteUnits((prev) =>
+            prev.map((u) => (u.id === id ? { ...u, static_weight: confirmed } : u)),
+          );
+        }
         toast.error(t("Failed to update weight"));
         console.error(error);
       } finally {
@@ -355,7 +477,7 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
 
   const handleEnabledChange = async (id: number, newEnabled: boolean) => {
     // Capture original for rollback before the optimistic update lands.
-    const unit = routeUnits.find((u) => u.id === id);
+    const unit = allUnitsById.get(id);
     const originalEnabled = unit?.enabled ?? !newEnabled;
     // Optimistic update
     setRouteUnits((prev) =>
@@ -384,109 +506,24 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
     }
   };
 
-  const debounceTimers = useRef<Map<number, NodeJS.Timeout>>(new Map());
-
-  // Flush pending debounced updates on unmount
+  // A weight committed inside the debounce window must still reach the server
+  // when the page is left; the timer itself is cancelled on unmount.
   useEffect(() => {
+    const timers = debounceTimers.current;
+    const pending = pendingWeights.current;
     return () => {
-      debounceTimers.current.forEach((timer) => clearTimeout(timer));
-      debounceTimers.current.clear();
+      timers.forEach((timer, id) => {
+        clearTimeout(timer);
+        const weight = pending.get(id);
+        if (weight !== undefined) {
+          void updateRouteUnit(id, { static_weight: weight }).catch(console.error);
+        }
+      });
+      timers.clear();
+      pending.clear();
     };
   }, []);
 
-  const handleSaveDispatchPolicy = async () => {
-    if (!selectedAlias) return;
-    if (dispatchMode === "context_range") {
-      // Client-side guard mirroring the backend rules: each interval must be
-      // well-formed, and no two intervals may overlap. Block before any request.
-      for (const d of drafts) {
-        if (d.max !== 0 && d.max < d.min) {
-          toast.error(t("Invalid interval range"));
-          return;
-        }
-      }
-      for (let i = 0; i < drafts.length; i++) {
-        for (let j = i + 1; j < drafts.length; j++) {
-          const a = drafts[i];
-          const b = drafts[j];
-          const aMax = a.max === 0 ? Number.POSITIVE_INFINITY : a.max;
-          const bMax = b.max === 0 ? Number.POSITIVE_INFINITY : b.max;
-          if (a.min <= bMax && b.min <= aMax) {
-            toast.error(t("Context intervals overlap"));
-            return;
-          }
-        }
-      }
-    }
-    setSavingPolicy(true);
-    try {
-      const fb = fallbackAlias.trim() === "" ? null : fallbackAlias.trim();
-      // Atomic save: policy and context rows land in one transaction, so a
-      // failed second call can never leave the alias in context_range mode
-      // with zero routes (which would take the model offline).
-      const items: Omit<ContextRoute, "id" | "alias">[] = [];
-      if (dispatchMode === "context_range") {
-        drafts.forEach((draft) => {
-          const orderedIds = [...draft.fallbackOrder];
-          // Filter disabled route units and ensure selected units are present.
-          const enabledSelected = draft.selectedUnitIds.filter(
-            (id) => routeUnits.find((u) => u.id === id)?.enabled,
-          );
-          for (const id of enabledSelected) {
-            if (!orderedIds.includes(id)) orderedIds.push(id);
-          }
-          const filtered = orderedIds.filter(
-            (id) => routeUnits.find((u) => u.id === id)?.enabled,
-          );
-          filtered.forEach((unitId, unitIdx) => {
-            const unit = routeUnits.find((u) => u.id === unitId);
-            if (!unit) return;
-            items.push({
-              context_min: Number.isFinite(draft.min) ? draft.min : 0,
-              context_max: Number.isFinite(draft.max) ? draft.max : 0,
-              channel_id: unit.channel_id,
-              key_index: unit.key_index,
-              upstream_model: unit.upstream_model,
-              static_weight: unit.static_weight,
-              enabled: true,
-              sort_order: unitIdx,
-            });
-          });
-        });
-        items.sort(
-          (a, b) =>
-            a.context_min - b.context_min || a.sort_order - b.sort_order,
-        );
-      }
-      const data = await saveModelAliasDispatch(
-        selectedAlias,
-        dispatchMode,
-        fb,
-        items,
-      );
-      setDispatchMode(dispatchMode);
-      setFallbackAlias(fb ?? "");
-      setContextRoutes(data?.items ?? []);
-      toast.success(t("Dispatch policy saved"));
-    } catch (error) {
-      const status = (error as { response?: { status?: number } })?.response
-        ?.status;
-      if (status === 404) {
-        toast.error(
-          t("Backend not updated: dispatch policy endpoint unavailable"),
-        );
-        setDispatchMode("weighted_pool");
-        setFallbackAlias("");
-        setContextRoutes([]);
-        setDrafts([]);
-      } else {
-        toast.error(t("Failed to save dispatch policy"));
-      }
-      console.error(error);
-    } finally {
-      setSavingPolicy(false);
-    }
-  };
 
   const addInterval = () => {
     setDrafts((prev) => [
@@ -506,7 +543,7 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
   };
 
   const toggleUnit = (index: number, unitId: number) => {
-    const unit = routeUnits.find((u) => u.id === unitId);
+    const unit = unitById.get(unitId);
     if (!unit?.enabled) return;
     setDrafts((prev) =>
       prev.map((d, i) => {
@@ -534,14 +571,14 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
   // then channel-enabled units not yet included (rank "—", draggable into
   // place). Channel-disabled units are filtered out entirely.
   const orderedFallbackUnits = (draft: ContextIntervalDraft) => {
-    const byId = new Map(routeUnits.map((u) => [u.id, u]));
     const ordered: { unit: RouteUnitView; rank: number }[] = [];
     for (const id of draft.fallbackOrder) {
-      const unit = byId.get(id);
+      const unit = unitById.get(id);
       if (unit?.enabled) ordered.push({ unit, rank: ordered.length + 1 });
     }
-    const unordered = routeUnits
-      .filter((u) => u.enabled && !draft.fallbackOrder.includes(u.id))
+    const included = new Set(draft.fallbackOrder);
+    const unordered = policyUnits
+      .filter((unit) => unit.enabled && !included.has(unit.id))
       .map((unit) => ({ unit, rank: 0 }));
     return [...ordered, ...unordered];
   };
@@ -582,54 +619,47 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
             ...d,
             fallbackOrder: order,
             selectedUnitIds: order.filter(
-              (id) => routeUnits.find((u) => u.id === id)?.enabled,
+              (id) => unitById.get(id)?.enabled,
             ),
           };
         }),
       );
     };
 
-  const dispatchModeItems = useMemo(
-    () => [
-      { value: "weighted_pool", label: t("Weighted pool") },
-      { value: "context_range", label: t("Context range") },
-      { value: "delegate", label: t("Delegate") },
-    ],
+  const tableHeader = useMemo(
+    () => (
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-[32px]">
+            <span className="sr-only">{t("Status")}</span>
+          </TableHead>
+          <TableHead>{t("Scheduling Model")}</TableHead>
+          <TableHead className="w-[100px]" title={t(
+            "Model priority overrides the channel default; higher priorities are tried first.",
+          )}>
+            {t("Priority")}
+          </TableHead>
+          <TableHead className="w-[110px]" title={t(
+            "Weight splits traffic among channels of the same priority; higher priorities are tried first.",
+          )}>
+            {t("Weight")}
+          </TableHead>
+          <TableHead className="w-[90px]">{t("Enabled")}</TableHead>
+          <TableHead className="w-[130px]">
+            {t("Expected")}
+          </TableHead>
+          <TableHead className="w-[110px]">{t("Status")}</TableHead>
+          <TableHead className="w-[150px]">
+            {t("Traffic")}
+          </TableHead>
+          <TableHead className="w-[130px]">{t("Score")}</TableHead>
+        </TableRow>
+      </TableHeader>
+    ),
     [t],
   );
 
   const isSaving = (id: number) => savingIds.has(id);
-
-  const channelStatusLabel = (status: number) => {
-    switch (status) {
-      case 1:
-        return t("Active");
-      case 2:
-        return t("Disabled");
-      default:
-        return t("Unknown");
-    }
-  };
-
-  const channelStatusClass = (status: number) => {
-    switch (status) {
-      case 1:
-        return "text-green-600 dark:text-green-400";
-      case 2:
-        return "text-red-600 dark:text-red-400";
-      default:
-        return "text-muted-foreground";
-    }
-  };
-
-  // Quality is clamped to [0.5, 1.5] and sits at a neutral 1.0 until the route has
-  // enough samples, so an unsampled route must not be coloured as if it were fine.
-  const qualityClass = (unit: RouteUnitView) => {
-    if (unit.sample_count === 0) return "text-muted-foreground";
-    if (unit.ewma_quality < 0.9) return "text-red-600 dark:text-red-400";
-    if (unit.ewma_quality > 1.1) return "text-green-600 dark:text-green-400";
-    return undefined;
-  };
 
   // The health multiplier comes from the unit health state machine: 1.0 for a
   // settled route, the EWMA score times its slow-start ramp while recovering,
@@ -647,9 +677,164 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
     return "text-green-600 dark:text-green-400";
   };
 
-  // Each route unit reports its own TTFT, so the unit follows its value
-  // (seconds once it reaches a second) — same rule as the shared
-  // formatLatency, which also renders a dash for unmeasured values.
+  // Leading status dot: gray = disabled, red = unavailable (cooling or
+  // isolated), amber = degraded, green = healthy.
+  const statusDotClass = (unit: RouteUnitView) => {
+    if (!unit.enabled || unit.channel_status !== 1) return "bg-muted-foreground/50";
+    if (unit.health_multiplier <= 0) return "bg-red-500";
+    if (unit.health_multiplier < 1) return "bg-amber-500";
+    return "bg-emerald-500";
+  };
+
+  const statusDotTitle = (unit: RouteUnitView) => {
+    if (!unit.enabled || unit.channel_status !== 1) return t("Disabled");
+    return healthLabel(unit.health_multiplier);
+  };
+
+  const renderUnitRow = (
+    unit: RouteUnitView,
+    _index: number,
+    lopsided: boolean,
+    channelWeightTotal: number,
+  ) => (
+    <TableRow key={unit.id} className={unit.enabled ? undefined : "opacity-60"}>
+      <TableCell>
+        <span
+          className={`inline-block size-2 rounded-full ${statusDotClass(unit)}`}
+          title={statusDotTitle(unit)}
+        />
+      </TableCell>
+      <TableCell>
+        <div className="flex flex-col gap-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-medium">{unit.public_model_alias}</span>
+            {unit.key_index > 0 && (
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                {t("key")} {unit.key_index}
+              </Badge>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="text-muted-foreground truncate font-mono text-[10px]">
+              #{unit.channel_id} {unit.channel_name}
+            </span>
+            <Badge variant="outline" className="font-mono text-[10px]">
+              p {unit.channel_priority}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-[10px]">
+              w {unit.channel_weight}
+            </Badge>
+          </div>
+        </div>
+      </TableCell>
+
+      <TableCell>
+        <div className="flex items-center gap-1">
+          <NumericSpinnerInput
+            value={unit.model_priority}
+            onChange={(value) => void handlePriorityChange(unit, value)}
+            min={0}
+            step={1}
+            disabled={loadingUnits || isSaving(unit.id)}
+            className="w-[90px]"
+          />
+          {unit.priority_override && (
+            <span className="text-[10px] text-amber-600" title={t("Model priority overrides channel default")}>★</span>
+          )}
+        </div>
+      </TableCell>
+
+      <TableCell>
+        <div className="flex items-center gap-1.5">
+          <NumericSpinnerInput
+            value={unit.static_weight}
+            onChange={(value) => handleWeightChange(unit.id, value)}
+            min={0}
+            step={1}
+            disabled={loadingUnits || isSaving(unit.id)}
+            className="w-[90px]"
+          />
+          {lopsided && (
+            <span
+              className="text-amber-600 dark:text-amber-400"
+              title={t(
+                "Weight is far below this alias pool maximum, so its traffic share is near zero.",
+              )}
+            >
+              ⚠
+            </span>
+          )}
+        </div>
+      </TableCell>
+
+      <TableCell>
+        <Switch
+          checked={unit.enabled}
+          onCheckedChange={(checked) => handleEnabledChange(unit.id, checked)}
+          disabled={loadingUnits || isSaving(unit.id)}
+          aria-label={t(
+            unit.enabled ? "Disable route unit" : "Enable route unit",
+          )}
+        />
+      </TableCell>
+
+      <TableCell className="font-mono text-sm">
+        <div className="flex flex-col gap-0.5">
+          <span>
+            {channelWeightTotal > 0
+              ? `${(((unit.enabled ? unit.static_weight : 0) / channelWeightTotal) * 100).toFixed(1)}%`
+              : "0.0%"}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {unit.share_opportunities > 0
+              ? `${(unit.actual_share * 100).toFixed(1)}% · ${unit.share_selections}/${unit.share_opportunities}`
+              : t("no traffic yet")}
+          </span>
+        </div>
+      </TableCell>
+
+
+      <TableCell className="text-sm">
+        <div className="flex flex-col gap-0.5">
+          <span className={healthClass(unit.health_multiplier)}>
+            {healthLabel(unit.health_multiplier)}
+          </span>
+          <span className="font-mono text-xs text-muted-foreground">
+            ×{unit.health_multiplier.toFixed(2)}
+          </span>
+        </div>
+      </TableCell>
+
+      {/* TTFT follows its own scale (seconds once it reaches one second). */}
+      <TableCell className="font-mono text-xs text-muted-foreground">
+        {unit.sample_count > 0 ? (
+          <div className="flex flex-col gap-0.5">
+            <span>
+              {formatLatency(unit.ttft_ewma_ms)} {t("TTFT")}
+            </span>
+            <span>
+              {unit.tps_ewma.toFixed(1)} {t("tok/s")}
+            </span>
+          </div>
+        ) : (
+          "—"
+        )}
+      </TableCell>
+
+      <TableCell className="font-mono text-sm">
+        <div className="flex flex-col gap-0.5">
+          <span>
+            {(
+              (unit.static_weight + 1) *
+              unit.ewma_quality *
+              unit.health_multiplier *
+              unit.share_correction
+            ).toFixed(2)}
+          </span>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
 
   if (loadingAliases) {
     return (
@@ -676,33 +861,23 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
 
   return (
     <SettingsSection title={t("Route Units")}>
-      <div className="space-y-6 rounded-xl bg-card-surface p-4 backdrop-blur-card">
-        {/* Alias selector: pick a public model alias, then inspect and tune the
-            scheduling models competing inside it. */}
-        <div className="flex items-center gap-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <label htmlFor="route-unit-alias" className="text-sm font-medium">
-              {t("Public Model Alias")}
-            </label>
-            <Combobox
-              options={aliasOptions}
-              value={selectedAlias}
-              onValueChange={(value) => value && setSelectedAlias(value)}
-              placeholder={t("Select an alias")}
-              searchPlaceholder={t("Search model alias...")}
-              emptyText={t("No matching alias found.")}
-              openOnFocus={false}
+      <div className="space-y-6">
+        {/* Channel filter: text search plus multi-select channel buttons. */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={channelSearch}
+              onChange={(event) => setChannelSearch(event.target.value)}
+              placeholder={t("Filter channels")}
+              aria-label={t("Filter channels")}
+              className="min-w-[220px] flex-1"
             />
-          </div>
-          <div className="h-8 shrink-0" />
-          <div className="flex shrink-0 flex-col">
-            <div className="h-5" />
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => setReloadToken((token) => token + 1)}
-              disabled={!selectedAlias || loadingUnits}
+              disabled={loadingUnits}
             >
               <RefreshCw
                 className={loadingUnits ? "h-4 w-4 animate-spin" : "h-4 w-4"}
@@ -710,336 +885,119 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
               {t("Refresh")}
             </Button>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground shrink-0 text-xs">
+              {t("Channels")}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant={selectedChannelIds.size === 0 ? "default" : "outline"}
+              aria-pressed={selectedChannelIds.size === 0}
+              onClick={() => setSelectedChannelIds(new Set())}
+            >
+              {t("All")}
+            </Button>
+            {channelOptions.map((option) => {
+              const active = selectedChannelIds.has(option.channelId);
+              return (
+                <Button
+                  key={option.channelId}
+                  type="button"
+                  size="sm"
+                  variant={active ? "default" : "outline"}
+                  aria-pressed={active}
+                  onClick={() => toggleChannel(option.channelId)}
+                >
+                  {option.name}
+                  <span className="text-muted-foreground ml-1 font-mono text-[10px]">
+                    #{option.channelId}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
         </div>
 
-        {selectedAlias && (
-          <>
-            {/* Dispatch strategy selector */}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <div className="flex items-center gap-2">
-                <Label htmlFor="dispatch-mode" className="shrink-0">
-                  {t("Dispatch mode")}
-                </Label>
-                <Select
-                  items={dispatchModeItems}
-                  value={dispatchMode}
-                  onValueChange={(value) => {
-                    if (value === null) return;
-                    setDispatchMode(value as DispatchMode);
-                  }}
+        {/* Flat by channel: one card per channel, its routes in the original
+            table. Search and chips select which cards are visible. */}
+        {loadingUnits ? (
+          <div className="flex items-center justify-center gap-2 py-8">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            <span className="text-muted-foreground">
+              {t("Loading route units...")}
+            </span>
+          </div>
+        ) : aliasGroups.length === 0 ? (
+          <div className="py-8 text-center text-muted-foreground">
+            {routeUnits.length === 0
+              ? t("No route units for this alias")
+              : t("No matching results")}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {aliasGroups.map((group) => {
+              const summary = summarizeUnits(group.units);
+              return (
+                <section
+                  key={group.alias}
+                  className="space-y-3 rounded-lg border bg-background/40 p-3 [content-visibility:auto] [contain-intrinsic-size:0_240px]"
                 >
-                  <SelectTrigger id="dispatch-mode">
-                    <SelectValue placeholder={t("Select dispatch mode")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {dispatchModeItems.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </div>
-              {policyLoading && (
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-              )}
-              <Button
-                type="button"
-                size="sm"
-                onClick={handleSaveDispatchPolicy}
-                disabled={savingPolicy || !selectedAlias}
-              >
-                {savingPolicy && (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                )}
-                {t("Save policy")}
-              </Button>
-            </div>
-
-            {dispatchMode === "delegate" && (
-              <div className="space-y-2">
-                <Label htmlFor="fallback-alias">
-                  {t("Delegate target alias (optional)")}
-                </Label>
-                <Input
-                  id="fallback-alias"
-                  value={fallbackAlias}
-                  onChange={(e) => setFallbackAlias(e.target.value)}
-                  placeholder={t("Delegate target alias (optional)")}
-                />
-              </div>
-            )}
-
-            {dispatchMode === "weighted_pool" && (
-              <>
-                <p className="text-sm text-muted-foreground">
-                  {t(
-                    "Scheduling models competing inside this alias. Traffic share is weight × quality × health, so a route keeps serving at a reduced share until the state machine disables it.",
-                  )}
-                </p>
-
-                {/* Summary of the pool as displayed, so the totals cannot disagree
-                with the rows below. */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">
-                    {t("Routes")}: {summary.enabled}/{summary.total}
-                  </Badge>
-                  <Badge variant="outline">
-                    {t("Total weight")}: {summary.totalWeight}
-                  </Badge>
-                  {summary.degraded > 0 && (
-                    <Badge
-                      variant="outline"
-                      className="text-amber-600 dark:text-amber-400"
-                    >
-                      {t("Degraded")}: {summary.degraded}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{group.alias}</span>
+                    <Badge variant="outline">
+                      {t("Routes")}: {summary.enabled}/{summary.total}
                     </Badge>
-                  )}
-                  {summary.unsampled > 0 && (
-                    <Badge variant="outline" className="text-muted-foreground">
-                      {t("Awaiting samples")}: {summary.unsampled}
+                    <Badge variant="outline">
+                      {t("Total weight")}: {summary.totalWeight}
                     </Badge>
-                  )}
-                  {summary.lopsided.size > 0 && (
-                    <Badge
-                      variant="outline"
-                      className="text-amber-600 dark:text-amber-400"
-                    >
-                      {t("Lopsided weights")}: {summary.lopsided.size}
-                    </Badge>
-                  )}
-                </div>
+                    {summary.degraded > 0 && (
+                      <Badge
+                        variant="outline"
+                        className="text-amber-600 dark:text-amber-400"
+                      >
+                        {t("Degraded")}: {summary.degraded}
+                      </Badge>
+                    )}
+                    {summary.unsampled > 0 && (
+                      <Badge
+                        variant="outline"
+                        className="text-muted-foreground"
+                      >
+                        {t("Awaiting samples")}: {summary.unsampled}
+                      </Badge>
+                    )}
+                    {summary.lopsided.size > 0 && (
+                      <Badge
+                        variant="outline"
+                        className="text-amber-600 dark:text-amber-400"
+                      >
+                        {t("Lopsided weights")}: {summary.lopsided.size}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <Table>
+                      {tableHeader}
+                      <TableBody>
+                        {group.units.map((unit, index) =>
+                          renderUnitRow(
+                            unit,
+                            index,
+                            summary.lopsided.has(unit.id),
+                            summary.totalWeight,
+                          ),
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
 
-                <Separator />
-
-                {/* Route Units Table */}
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="w-[40px]">#</TableHead>
-                        <TableHead>{t("Scheduling Model")}</TableHead>
-                        <TableHead className="w-[110px]">
-                          {t("Weight")}
-                        </TableHead>
-                        <TableHead className="w-[90px]">
-                          {t("Enabled")}
-                        </TableHead>
-                        <TableHead className="w-[130px]">
-                          {t("Share (target/actual)")}
-                        </TableHead>
-                        <TableHead className="w-[90px]">
-                          {t("Quality")}
-                        </TableHead>
-                        <TableHead className="w-[110px]">
-                          {t("Health")}
-                        </TableHead>
-                        <TableHead className="w-[150px]">
-                          {t("Latency / Throughput")}
-                        </TableHead>
-                        <TableHead className="w-[130px]">
-                          {t("Final Score")}
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {loadingUnits ? (
-                        <TableRow>
-                          <TableCell colSpan={9} className="text-center py-8">
-                            <div className="flex items-center justify-center gap-2">
-                              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                              <span>{t("Loading route units...")}</span>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ) : routeUnits.length === 0 ? (
-                        <TableRow>
-                          <TableCell
-                            colSpan={9}
-                            className="text-center py-8 text-muted-foreground"
-                          >
-                            {t("No route units for this alias")}
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        routeUnits.map((unit, index) => (
-                          <TableRow
-                            key={unit.id}
-                            className={unit.enabled ? undefined : "opacity-60"}
-                          >
-                            <TableCell className="font-mono text-muted-foreground">
-                              {index + 1}
-                            </TableCell>
-
-                            {/* Identity of the scheduling model: which channel, which
-                            key, and what it actually calls upstream. */}
-                            <TableCell>
-                              <div className="flex flex-col gap-0.5">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-medium">
-                                    {unit.channel_name}
-                                  </span>
-                                  {unit.key_index > 0 && (
-                                    <Badge
-                                      variant="secondary"
-                                      className="font-mono text-[10px]"
-                                    >
-                                      {t("key")} {unit.key_index}
-                                    </Badge>
-                                  )}
-                                  <span
-                                    className={`text-xs ${channelStatusClass(unit.channel_status)}`}
-                                  >
-                                    {channelStatusLabel(unit.channel_status)}
-                                  </span>
-                                </div>
-                                <span
-                                  className="truncate font-mono text-xs text-muted-foreground"
-                                  title={
-                                    unit.base_url
-                                      ? `${unit.upstream_model} — ${unit.base_url}`
-                                      : unit.upstream_model
-                                  }
-                                >
-                                  {unit.upstream_model}
-                                  {unit.base_url ? ` · ${unit.base_url}` : ""}
-                                </span>
-                              </div>
-                            </TableCell>
-
-                            <TableCell>
-                              <div className="flex items-center gap-1.5">
-                                <NumericSpinnerInput
-                                  value={unit.static_weight}
-                                  onChange={(value) =>
-                                    handleWeightChange(unit.id, value)
-                                  }
-                                  min={0}
-                                  step={1}
-                                  disabled={loadingUnits || isSaving(unit.id)}
-                                  className="w-[90px]"
-                                />
-                                {summary.lopsided.has(unit.id) && (
-                                  <span
-                                    className="text-amber-600 dark:text-amber-400"
-                                    title={t(
-                                      "Weight is far below this alias pool maximum, so its traffic share is near zero.",
-                                    )}
-                                  >
-                                    ⚠
-                                  </span>
-                                )}
-                              </div>
-                            </TableCell>
-
-                            <TableCell>
-                              <Switch
-                                checked={unit.enabled}
-                                onCheckedChange={(checked) =>
-                                  handleEnabledChange(unit.id, checked)
-                                }
-                                disabled={loadingUnits || isSaving(unit.id)}
-                                aria-label={t(
-                                  unit.enabled
-                                    ? "Disable route unit"
-                                    : "Enable route unit",
-                                )}
-                              />
-                            </TableCell>
-
-                            {/* Target share is the operator's configured intent; actual
-                            share is what the window measured. Divergence is what the
-                            correction is working on. */}
-                            <TableCell className="font-mono text-sm">
-                              <div className="flex flex-col gap-0.5">
-                                <span>
-                                  {(unit.expected_share * 100).toFixed(1)}%
-                                </span>
-                                <span className="text-xs text-muted-foreground">
-                                  {unit.share_opportunities > 0
-                                    ? `${(unit.actual_share * 100).toFixed(1)}% · ${unit.share_selections}/${unit.share_opportunities}`
-                                    : t("no traffic yet")}
-                                </span>
-                              </div>
-                            </TableCell>
-
-                            <TableCell className="font-mono text-sm">
-                              <div className="flex flex-col gap-0.5">
-                                <span className={qualityClass(unit)}>
-                                  {unit.ewma_quality.toFixed(2)}
-                                </span>
-                                <span className="text-xs text-muted-foreground">
-                                  {unit.sample_count > 0
-                                    ? `${(unit.success_ewma * 100).toFixed(0)}% ok · n=${unit.sample_count}`
-                                    : t("neutral")}
-                                </span>
-                              </div>
-                            </TableCell>
-
-                            {/* The health multiplier is the only factor allowed to reach
-                            zero, so its state is spelled out rather than left as a
-                            bare number. */}
-                            <TableCell className="text-sm">
-                              <div className="flex flex-col gap-0.5">
-                                <span
-                                  className={healthClass(
-                                    unit.health_multiplier,
-                                  )}
-                                >
-                                  {healthLabel(unit.health_multiplier)}
-                                </span>
-                                <span className="font-mono text-xs text-muted-foreground">
-                                  ×{unit.health_multiplier.toFixed(2)}
-                                </span>
-                              </div>
-                            </TableCell>
-
-                            <TableCell className="font-mono text-xs text-muted-foreground">
-                              {unit.sample_count > 0 ? (
-                                <div className="flex flex-col gap-0.5">
-                                  <span>
-                                    {formatLatency(unit.ttft_ewma_ms)}{" "}
-                                    {t("TTFT")}
-                                  </span>
-                                  <span>
-                                    {unit.tps_ewma.toFixed(1)} {t("tok/s")}
-                                  </span>
-                                </div>
-                              ) : (
-                                "—"
-                              )}
-                            </TableCell>
-
-                            {/* Final score with its factorisation, so the number can be
-                            checked by hand against the four terms. */}
-                            <TableCell className="font-mono text-sm">
-                              <div className="flex flex-col gap-0.5">
-                                <span>{unit.final_score.toFixed(2)}</span>
-                                <span
-                                  className="text-xs text-muted-foreground"
-                                  title={t(
-                                    "base weight × quality × health × share correction",
-                                  )}
-                                >
-                                  {unit.base_weight.toFixed(0)}×
-                                  {unit.ewma_quality.toFixed(2)}×
-                                  {unit.health_multiplier.toFixed(2)}×
-                                  {unit.share_correction.toFixed(2)}
-                                </span>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </div>
-              </>
-            )}
-
-            {dispatchMode === "context_range" && (
+        {dispatchMode === "context_range" && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
@@ -1067,7 +1025,9 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
                   </div>
                 )}
 
-                {drafts.map((draft, index) => (
+                {drafts.map((draft, index) => {
+                  const fallbackUnits = orderedFallbackUnits(draft);
+                  return (
                   <div key={index} className="space-y-4 rounded-lg border p-4">
                     <div className="flex items-center gap-2">
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted font-mono text-xs font-medium">
@@ -1119,13 +1079,13 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
                           "Drag to set the fallback order. Disabled units are excluded.",
                         )}
                       </p>
-                      {orderedFallbackUnits(draft).length === 0 ? (
+                      {fallbackUnits.length === 0 ? (
                         <div className="text-sm text-muted-foreground">
                           {t("No route units for this alias")}
                         </div>
                       ) : (
                         <div className="space-y-1">
-                          {orderedFallbackUnits(draft).map(({ unit, rank }) => (
+                          {fallbackUnits.map(({ unit, rank }) => (
                             <div
                               key={unit.id}
                               draggable
@@ -1161,7 +1121,8 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -1172,8 +1133,6 @@ export function RouteUnitsSection({}: RouteUnitsSectionProps) {
                 )}
               </p>
             )}
-          </>
-        )}
       </div>
     </SettingsSection>
   );

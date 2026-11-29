@@ -16,8 +16,20 @@ import (
 // Changing the catalog seed requires changing this constant with it.
 const legacyRouteSeedWeight = 100
 
+// legacyMaxRouteWeight restates the catalog domain's weight ceiling for the
+// same reason legacyRouteSeedWeight does. The selector accumulates weights in
+// uint, so a legacy value beyond it is clamped rather than carried verbatim.
+const legacyMaxRouteWeight = 1_000_000
+
 // DropLegacySchedulingColumns retires the pre-route-unit scheduling columns:
-// channels.priority, channels.weight, abilities.priority and abilities.weight.
+// abilities.priority and abilities.weight. channels.weight is a live channel
+// default again (the struct declares it), so it must survive this migration;
+//
+// channels.priority is NOT retired: priority tiering is the active scheduling
+// order again (the Channel struct re-declares it, so AutoMigrate re-adds the
+// column on every deployment), and dropping it here would erase the column a
+// fresh AutoMigrate just created. Only the weight columns stay retired — the
+// weight carrier is channel_model_routes.static_weight.
 //
 // It is exported and called from the bootstrap rather than self-registered
 // through RegisterPostMigration, because its position is a hard ordering
@@ -30,7 +42,10 @@ const legacyRouteSeedWeight = 100
 //   - Reading the legacy column does not need to precede AutoMigrate. AutoMigrate
 //     only adds columns and indexes, it never drops one, so a column the structs
 //     no longer declare survives it untouched and stays readable by raw SQL —
-//     which is how this migration reads it anyway (see columnExists).
+//     which is how this migration reads it anyway (see columnExists). The same
+//     logic in reverse protects channels.priority: a pre-retirement deployment
+//     that still carries the column with tuned values keeps both, because the
+//     struct declares it again and AutoMigrate leaves existing columns alone.
 //   - The carry-over positively REQUIRES the later slot. Its target,
 //     channel_model_routes, is created by AutoMigrate and populated by the route
 //     seed. Running earlier finds no rows to carry onto and silently drops the
@@ -40,15 +55,19 @@ const legacyRouteSeedWeight = 100
 // non-destructive: a tuned channel weight is recorded nowhere else, so it has to
 // reach the route rows before the column holding it disappears.
 func DropLegacySchedulingColumns() error {
-	if err := carryOverChannelWeightToRoutes(); err != nil {
-		return err
+	// The carry-over exists only for an instance upgrading from the pre-route-unit
+	// schema: a surviving abilities.weight is that instance's marker, and the same
+	// call retires it. Gating on the marker keeps every later startup from
+	// rewriting route weights the operator has since tuned back to the seed value.
+	if columnExists("abilities", "weight") {
+		if err := carryOverChannelWeightToRoutes(); err != nil {
+			return err
+		}
 	}
 	for _, target := range []struct {
 		table  string
 		column string
 	}{
-		{"channels", "priority"},
-		{"channels", "weight"},
 		{"abilities", "priority"},
 		{"abilities", "weight"},
 	} {
@@ -60,17 +79,21 @@ func DropLegacySchedulingColumns() error {
 }
 
 // carryOverChannelWeightToRoutes copies a channel's configured weight onto its
-// route unit rows before the column disappears.
+// route unit rows once, while the legacy abilities columns are being retired.
 //
-// The two settings were never linked: ExpandChannelModelRoutes seeds every route
-// with static_weight 100 and has never read channel.Weight. An operator who tuned
-// channel weights therefore has that intent recorded only in the column being
-// dropped, and dropping it silently would reset their distribution to uniform.
+// The two settings were never linked: route expansion seeds every route with
+// static_weight 100 and has never read channel.Weight. An operator who tuned
+// channel weights therefore has that intent recorded only in the channel column,
+// and the first upgrade would otherwise leave every existing route at the seed
+// default and reset the distribution to uniform.
 //
 // Only rows still sitting at the seed default are rewritten. A route whose weight
-// was already tuned in the route unit UI expresses a newer intent than the legacy
-// channel column, so it wins.
+// was already tuned in the route unit UI expresses a newer intent than the channel
+// default, so it wins. The caller gates this on the legacy abilities.weight marker,
+// so it never runs again after the upgrade.
 func carryOverChannelWeightToRoutes() error {
+	// Direct callers (tests, and the retirement path before AutoMigrate) may not
+	// have the column yet; nothing to carry over then.
 	if !columnExists("channels", "weight") {
 		return nil
 	}
@@ -101,9 +124,13 @@ func carryOverChannelWeightToRoutes() error {
 			if row.Weight == nil || *row.Weight == 0 {
 				continue
 			}
+			legacyWeight := int(*row.Weight)
+			if legacyWeight > legacyMaxRouteWeight {
+				legacyWeight = legacyMaxRouteWeight
+			}
 			result := tx.Table("channel_model_routes").
 				Where("channel_id = ? AND static_weight = ?", row.Id, legacyRouteSeedWeight).
-				Update("static_weight", int(*row.Weight))
+				Update("static_weight", legacyWeight)
 			if result.Error != nil {
 				return result.Error
 			}

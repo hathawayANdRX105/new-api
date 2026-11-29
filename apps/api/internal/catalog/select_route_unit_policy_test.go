@@ -358,8 +358,8 @@ func TestContextRangeFallbackResolvesFromDBWhenCacheOff(t *testing.T) {
 
 // TestContextRangeFallsBackWhenIntervalPoolIsDown pins the second fallback
 // trigger: the interval matched, but every channel inside it is terminal-
-// disabled, so selectP2C has no eligible candidate (faint recall refuses
-// hard-disabled units) and the fallback alias serves the request instead of
+// disabled, so the selector has no eligible candidate (a hard-disabled unit is
+// never selectable) and the fallback alias serves the request instead of
 // a hard failure.
 func TestContextRangeFallsBackWhenIntervalPoolIsDown(t *testing.T) {
 	const group, aliasA, aliasB = "ctx-down-group", "ctx-down-a", "ctx-down-b"

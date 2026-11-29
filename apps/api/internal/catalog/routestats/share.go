@@ -159,12 +159,11 @@ func Corrections(pool PoolKey, targets map[RouteID]float64, cfg *RouteStatsSetti
 // RecordSelection appends one selection to the pool window, evicting the oldest
 // entry once the window is full.
 //
-// The P2C selection path does not call this: the share-deficit correction it
-// backed was retired with the old weighted scorer, and the P2C duel has no
-// feedback term. The window is fed by explicit RecordSelection calls only —
-// today the routestats and handler test harnesses. An unfed window reports
-// the 1.0 no-correction baseline, which the admin route-unit views surface
-// as the expected share.
+// The selection path does not call this: the share-deficit correction it once
+// backed was retired with the old weighted scorer. The window is fed by
+// explicit RecordSelection calls only — today the routestats and handler test
+// harnesses. An unfed window reports the 1.0 no-correction baseline, which the
+// admin route-unit views surface as the expected share.
 //
 // targets must be the same map handed to Corrections for this request, so the
 // recorded entitlement matches the one the decision was made against.

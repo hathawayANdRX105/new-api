@@ -34,6 +34,12 @@ export interface RouteUnitView {
   key_index: number;
   upstream_model: string;
   static_weight: number;
+  // Serving channel's scheduling tier: higher tried first, weight splits
+  // traffic within a tier.
+  channel_priority: number;
+  channel_weight: number;
+  model_priority: number;
+  priority_override: boolean;
   enabled: boolean;
   expected_share: number;
   health_score: number;

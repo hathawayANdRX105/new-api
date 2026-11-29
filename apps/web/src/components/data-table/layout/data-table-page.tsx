@@ -338,8 +338,8 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
       <div
         className={cn(
           props.fixedHeight !== false
-            ? 'flex h-full min-h-0 flex-col gap-2.5 sm:gap-3'
-            : 'space-y-2.5 sm:space-y-3',
+            ? cn('flex h-full min-h-0 flex-col gap-2.5 sm:gap-3', cardViewActive && 'gap-1 sm:gap-1.5')
+            : cn('space-y-2.5 sm:space-y-3', cardViewActive && 'space-y-1 sm:space-y-1.5'),
           props.className
         )}
       >

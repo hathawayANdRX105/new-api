@@ -17,12 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Row } from '@tanstack/react-table'
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatCurrencyFromUSD, formatQuotaWithCurrency } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
@@ -37,11 +40,14 @@ import {
   isTagAggregateRow,
   parseGroupsList,
   parseModelsList,
+  handleUpdateChannelBalance,
   type RouteHealthSummary,
 } from '../lib'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
+import { ChannelRoutingFooter } from './channel-routing-footer'
+import { ModelRoutingDialog } from './model-routing-dialog'
 
 const SENSITIVE_MASK = '••••'
 const VISIBLE_MODEL_COUNT = 4
@@ -64,6 +70,8 @@ function ChannelCardComponent({
   routeHealth?: RouteHealthSummary
 }) {
   const { t, i18n } = useTranslation()
+  const queryClient = useQueryClient()
+  const [modelRoutingTarget, setModelRoutingTarget] = useState<string | null>(null)
   const { sensitiveVisible, setCurrentRow, setOpen } = useChannels()
   const channel = row.original
   const isTagRow = isTagAggregateRow(channel)
@@ -162,6 +170,13 @@ function ChannelCardComponent({
                 : 'text-destructive',
         },
         {
+          label: t('Used'),
+          value: sensitiveVisible
+            ? formatQuotaWithCurrency(channel.used_quota_display ?? 0, { compact: true, locale })
+            : SENSITIVE_MASK,
+          tone: undefined,
+        },
+        {
           label: t('Avg duration'),
           value:
             requestStat.avg_duration_ms > 0
@@ -172,6 +187,13 @@ function ChannelCardComponent({
         {
           label: t('Tokens'),
           value: compactFormat.format(requestStat.tokens),
+          tone: undefined,
+        },
+        {
+          label: t('Remaining'),
+          value: sensitiveVisible
+            ? formatCurrencyFromUSD(channel.balance ?? 0, { compact: true, locale })
+            : SENSITIVE_MASK,
           tone: undefined,
         },
       ]
@@ -220,6 +242,7 @@ function ChannelCardComponent({
           setOpen('update-channel')
         }}
         onKeyDown={(event) => {
+          if (event.defaultPrevented) return
           if (event.key !== 'Enter' && event.key !== ' ') return
           // Same guard as the click path: a focused inner control keeps its
           // own Enter/Space behavior instead of also opening the editor.
@@ -290,25 +313,44 @@ function ChannelCardComponent({
 
         {/* 24h request aggregate */}
         {requestStat && (
-          <div className='ml-3 mr-12 mt-2 grid grid-cols-2 divide-x divide-y overflow-hidden rounded-md border bg-muted/20'>
-            {statCells.map((cell) => (
-              <div key={cell.label} className='min-w-0 px-2 py-1.5'>
+          <div className='ml-3 mr-12 mt-2 grid grid-cols-3 divide-x divide-y overflow-hidden rounded-md border bg-muted/20'>
+            {statCells.map((cell) => {
+              const isRemaining = cell.label === t('Remaining')
+              return (
                 <div
-                  className='text-muted-foreground/80 truncate text-[10px]'
-                  title={cell.label}
-                >
-                  {cell.label}
-                </div>
-                <div
+                  key={cell.label}
                   className={cn(
-                    'truncate text-xs font-medium tabular-nums',
-                    cell.tone
+                    'min-w-0 px-2 py-1.5',
+                    isRemaining && 'cursor-pointer hover:bg-muted/50'
                   )}
+                  title={isRemaining ? t('Click to update balance') : undefined}
+                  onClick={async (event) => {
+                    if (!isRemaining) return
+                    event.stopPropagation()
+                    try {
+                      await handleUpdateChannelBalance(channel.id, queryClient)
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : t('Failed to update balance'))
+                    }
+                  }}
                 >
-                  {cell.value}
+                  <div
+                    className='text-muted-foreground/80 truncate text-[10px]'
+                    title={cell.label}
+                  >
+                    {cell.label}
+                  </div>
+                  <div
+                    className={cn(
+                      'truncate text-xs font-medium tabular-nums',
+                      cell.tone
+                    )}
+                  >
+                    {cell.value}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
 
@@ -370,13 +412,19 @@ function ChannelCardComponent({
         {models.length > 0 && (
           <div className='mt-1.5 flex flex-wrap items-center gap-1 pl-3 pr-12'>
             {models.slice(0, VISIBLE_MODEL_COUNT).map((model) => (
-              <span
+              <button
                 key={model}
-                title={model}
-                className='bg-muted/60 max-w-32 truncate rounded px-1.5 py-0.5 font-mono text-[10px]'
+                type='button'
+                title={`${t('Model routing')}: ${model}`}
+                className='bg-muted/60 hover:bg-muted max-w-32 truncate rounded px-1.5 py-0.5 font-mono text-[10px]'
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setModelRoutingTarget(model)
+                }}
               >
                 {model}
-              </span>
+              </button>
             ))}
             {hiddenModels.length > 0 && (
               <span
@@ -389,12 +437,22 @@ function ChannelCardComponent({
           </div>
         )}
 
-        {/* Footer: balance split by the shared cell (used left, remaining right,
-            click the remaining value to refresh) */}
-        <div className='mt-auto border-t px-3 py-1.5'>
-          {renderCell('balance')}
-        </div>
+        {/* Footer: Used / Remaining / Priority / Weight. Priority and Weight
+            are editable here instead of in the edit drawer; model chips above
+            open per-model overrides through the same footer. A NULL channel
+            weight reads as the route seed default (100). */}
+        <ChannelRoutingFooter
+          channelId={channel.id}
+          priority={channel.priority ?? 0}
+          weight={channel.weight ?? 100}
+        />
       </div>
+      <ModelRoutingDialog
+        channelId={channel.id}
+        model={modelRoutingTarget}
+        open={modelRoutingTarget !== null}
+        onOpenChange={(open) => { if (!open) setModelRoutingTarget(null) }}
+      />
     </ChannelRowActionsLayoutContext.Provider>
   )
 }
