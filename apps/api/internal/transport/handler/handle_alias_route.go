@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	catalogpkg "github.com/QuantumNous/new-api/internal/catalog"
@@ -18,8 +19,23 @@ func ListAliasRoutes(c contract.Context) {
 	common.ApiSuccess(c, items)
 }
 
+// aliasParam decodes the alias from the matched path. Fiber exposes the raw
+// segment, so names with brackets or non-ASCII characters arrive escaped and
+// would otherwise miss their rows.
+func aliasParam(c contract.Context) string {
+	return decodeAliasPath(c.Params()["alias"])
+}
+
+func decodeAliasPath(raw string) string {
+	decoded, err := url.PathUnescape(raw)
+	if err != nil {
+		return raw
+	}
+	return decoded
+}
+
 func GetAliasRoute(c contract.Context) {
-	alias := c.Params()["alias"]
+	alias := aliasParam(c)
 	if alias == "" {
 		c.JSON(http.StatusBadRequest, common.H{"success": false, "message": "alias is required"})
 		return
@@ -47,7 +63,7 @@ func SaveAliasRoute(c contract.Context) {
 
 // GetAliasRouteMeta returns the plaza metadata stored on the alias's models row.
 func GetAliasRouteMeta(c contract.Context) {
-	meta, err := catalogpkg.GetAliasRouteMeta(c.Params()["alias"])
+	meta, err := catalogpkg.GetAliasRouteMeta(aliasParam(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -62,7 +78,7 @@ func SaveAliasRouteMeta(c contract.Context) {
 		c.JSON(http.StatusBadRequest, common.H{"success": false, "message": "invalid request"})
 		return
 	}
-	input.Alias = c.Params()["alias"]
+	input.Alias = aliasParam(c)
 	if err := catalogpkg.SaveAliasRouteMeta(input); err != nil {
 		c.JSON(http.StatusBadRequest, common.H{"success": false, "message": err.Error()})
 		return

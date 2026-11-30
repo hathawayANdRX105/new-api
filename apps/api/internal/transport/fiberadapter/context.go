@@ -323,20 +323,9 @@ func routeMatch(c fiber.Ctx) (string, map[string]string) {
 
 	params := make(map[string]string, len(route.Params))
 	for _, name := range route.Params {
-		params[name] = decodeRouteParam(c.Params(name))
+		params[name] = c.Params(name)
 	}
 	return route.Path, params
-}
-
-// decodeRouteParam percent-decodes a matched path segment. Fiber exposes the
-// raw segment, so aliases with brackets or non-ASCII names ("[套餐]foo") arrive
-// escape-encoded and would miss their rows on lookup.
-func decodeRouteParam(value string) string {
-	decoded, err := url.PathUnescape(value)
-	if err != nil {
-		return value
-	}
-	return decoded
 }
 
 // contextClientIP asks the engine's trusted-proxy middleware first and falls
