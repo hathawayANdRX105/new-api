@@ -64,6 +64,9 @@ func setupChannelEditE2E(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&identity.User{}, &channelpkg.Channel{}, &channelpkg.Ability{},
 		&channelpkg.ChannelModelRoute{}, &channelpkg.ChannelModelHealth{},
+		&channelpkg.ModelAliasProfile{}, &channelpkg.ModelAliasRouteLayer{},
+		&channelpkg.ModelAliasRouteMember{}, &channelpkg.ModelAliasRoutePricing{},
+		&channelpkg.ChannelModelDisabled{},
 		&channelpkg.Model{}, &channelpkg.Vendor{},
 		&channelpkg.GatewayConfigRevision{}, &channelpkg.GatewayConfigOutbox{},
 		&usage.Log{},

@@ -36,11 +36,13 @@ func TestBillingSettingUpdateInvalidatesPricingCache(t *testing.T) {
 	common.MemoryCacheEnabled = true
 	t.Cleanup(func() { common.MemoryCacheEnabled = originalMemoryCacheEnabled })
 
-	// The shared TestMain migration omits these three; UpdateOption writes options
-	// and the pricing rebuild reads models/vendors.
-	require.NoError(t, dbx.DB.AutoMigrate(&dbinfra.Option{}, &catalog.Model{}, &catalog.Vendor{}))
+	// The shared TestMain migration omits these; UpdateOption writes options and
+	// the pricing rebuild reads models/vendors and the alias profiles that make a
+	// model routable.
+	require.NoError(t, dbx.DB.AutoMigrate(&dbinfra.Option{}, &catalog.Model{}, &catalog.Vendor{}, &catalog.ModelAliasProfile{}))
 	t.Cleanup(func() {
 		require.NoError(t, dbx.DB.Exec("DELETE FROM options").Error)
+		require.NoError(t, dbx.DB.Exec("DELETE FROM model_alias_profiles").Error)
 	})
 	// ApplyOption writes into common.OptionMap, which only SeedOptionMap creates.
 	settings.SeedOptionMap()
@@ -56,6 +58,11 @@ func TestBillingSettingUpdateInvalidatesPricingCache(t *testing.T) {
 		Model:     "pricing-invalidation-model",
 		ChannelId: 7401,
 		Enabled:   true,
+	}).Error)
+	require.NoError(t, dbx.DB.Create(&catalog.ModelAliasProfile{
+		Alias:         "pricing-invalidation-model",
+		VisibleGroups: "default",
+		UpdatedAt:     common.GetTimestamp(),
 	}).Error)
 	catalog.InitChannelCache()
 

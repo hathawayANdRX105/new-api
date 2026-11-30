@@ -4,14 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"github.com/QuantumNous/new-api/internal/common/dbx"
-	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/internal/common"
 	"github.com/QuantumNous/new-api/internal/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
-	"github.com/samber/lo"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -32,6 +30,23 @@ type AbilityWithChannel struct {
 	Ability
 	ChannelType int `json:"channel_type"`
 }
+
+// ChannelModelDisabled is the durable per-(channel, alias) disable switch.
+// Ability rows are derived data: an alias save, a channel status flip or a
+// visibility-mode change deletes and reinserts them, so a disable flag stored
+// only on the ability row would be erased by the next rebuild. Every rebuild
+// consults this table instead, which lets an operator disable (Auto=false) and
+// an automatic one (Auto=true) survive arbitrary re-derivations; only Auto
+// rows are eligible for automatic recovery. Model carries the alias, because
+// ability rows are alias-scoped rather than upstream-model-scoped.
+type ChannelModelDisabled struct {
+	ChannelId int    `json:"channel_id" gorm:"primaryKey;autoIncrement:false"`
+	Model     string `json:"model" gorm:"primaryKey;size:255;autoIncrement:false"`
+	Auto      bool   `json:"auto" gorm:"not null;default:false"`
+	UpdatedAt int64  `json:"updated_at" gorm:"bigint"`
+}
+
+func (ChannelModelDisabled) TableName() string { return "channel_model_disabled" }
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
@@ -105,41 +120,8 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 }
 
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {
-	models_ := strings.Split(channel.Models, ",")
-	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
-	abilities := make([]Ability, 0, len(models_))
-	for _, model := range models_ {
-		for _, group := range groups_ {
-			key := group + "|" + model
-			if _, exists := abilitySet[key]; exists {
-				continue
-			}
-			abilitySet[key] = struct{}{}
-			ability := Ability{
-				Group:     group,
-				Model:     model,
-				ChannelId: channel.Id,
-				Enabled:   channel.Status == common.ChannelStatusEnabled,
-				Tag:       channel.Tag,
-			}
-			abilities = append(abilities, ability)
-		}
-	}
-	if len(abilities) == 0 {
-		return nil
-	}
-	// choose DB or provided tx
-	useDB := dbx.DB
-	if tx != nil {
-		useDB = tx
-	}
-	for _, chunk := range lo.Chunk(abilities, 50) {
-		err := useDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error
-		if err != nil {
-			return err
-		}
-	}
+	// Public aliases are owned by ModelAliasProfile/RouteMember. Channel model
+	// inventory must not recreate plaza aliases or visibility rows.
 	return nil
 }
 
@@ -153,110 +135,8 @@ func deleteAbilitiesWithTx(tx *gorm.DB, channelID int) error {
 // UpdateAbilities updates abilities of this channel.
 // Make sure the channel is completed before calling this function.
 func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
-	isNewTx := false
-	// 如果没有传入事务，创建新的事务
-	if tx == nil {
-		tx = dbx.DB.Begin()
-		if tx.Error != nil {
-			return tx.Error
-		}
-		isNewTx = true
-		defer func() {
-			if r := recover(); r != nil {
-				tx.Rollback()
-			}
-		}()
-	}
-	// Model-level isolation (DisableChannelModel) writes enabled=false rows.
-	// A rebuild triggered by any unrelated edit — channel save, upstream model
-	// sync, tag edit — must not resurrect an isolated model: remember which
-	// models were disabled before the delete and keep them off. A model dropped
-	// from the list loses its rows entirely, so removing a model, saving, then
-	// re-adding it is the explicit way to clear isolation.
-	var isolatedModels []string
-	if err := tx.Model(&Ability{}).
-		Where("channel_id = ? AND enabled = ?", channel.Id, false).
-		Distinct().Pluck("model", &isolatedModels).Error; err != nil {
-		if isNewTx {
-			tx.Rollback()
-		}
-		return err
-	}
-	isolated := make(map[string]struct{}, len(isolatedModels))
-	for _, model := range isolatedModels {
-		isolated[model] = struct{}{}
-	}
-
-	// First delete all abilities of this channel
-	err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error
-	if err != nil {
-		if isNewTx {
-			tx.Rollback()
-		}
-		return err
-	}
-
-	// Then add new abilities
-	models_ := strings.Split(channel.Models, ",")
-	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
-	abilities := make([]Ability, 0, len(models_))
-	for _, model := range models_ {
-		for _, group := range groups_ {
-			key := group + "|" + model
-			if _, exists := abilitySet[key]; exists {
-				continue
-			}
-			abilitySet[key] = struct{}{}
-			enabled := channel.Status == common.ChannelStatusEnabled
-			if _, wasIsolated := isolated[model]; wasIsolated {
-				enabled = false
-			}
-			ability := Ability{
-				Group:     group,
-				Model:     model,
-				ChannelId: channel.Id,
-				Enabled:   enabled,
-				Tag:       channel.Tag,
-			}
-			abilities = append(abilities, ability)
-		}
-	}
-
-	if len(abilities) > 0 {
-		for _, chunk := range lo.Chunk(abilities, 50) {
-			err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error
-			if err != nil {
-				if isNewTx {
-					tx.Rollback()
-				}
-				return err
-			}
-		}
-	}
-
-	// The ability rows were rebuilt from the channel's current model list, so any
-	// unit health row for a model that is no longer declared is unreachable by
-	// the selectors and would only survive as a ghost row. Models that survived
-	// the edit keep their unit state (preserved above). EditChannelByTag reaches
-	// this through the same call, so it needs no separate wiring.
-	if err = deleteUnitHealthNotInModelsWithTx(tx, channel.Id, models_); err != nil {
-		if isNewTx {
-			tx.Rollback()
-		}
-		return err
-	}
-
-	// The ability set is the pressure denominator, so a rebuilt model list must
-	// refresh it; otherwise a model that gained or lost channels keeps stale
-	// availability and the three-tier thresholds fire on the wrong ratio.
-	pressureRecomputeTotals(tx)
-
-	// 如果是新创建的事务，需要提交
-	if isNewTx {
-		return tx.Commit().Error
-	}
-
+	// Alias visibility is rebuilt only by SaveAliasRouteConfig. Channel edits may
+	// clean stale members, but they never expand channel.Models into aliases.
 	return nil
 }
 
@@ -375,6 +255,11 @@ func setChannelModelEnabled(channelID int, modelName string, enabled bool, autoD
 		return fmt.Errorf("model name must not be empty")
 	}
 	_, err := MutateGatewayRouting(func(tx *gorm.DB) error {
+		// The durable row is written first: the rebuild below reads it, and the
+		// ability flip alone is not enough to keep the model disabled.
+		if err := writeChannelModelDisabledWithTx(tx, channelID, modelName, enabled, autoDisabled); err != nil {
+			return err
+		}
 		if err := updateAbilityStatusByModelWithTx(tx, channelID, modelName, enabled, autoDisabled); err != nil {
 			return err
 		}
@@ -383,6 +268,61 @@ func setChannelModelEnabled(channelID int, modelName string, enabled bool, autoD
 		return SyncChannelModelRoutesWithTx(tx, channelID)
 	})
 	return err
+}
+
+// channelModelDisabledKey identifies one durable disable row.
+type channelModelDisabledKey struct {
+	channelID int
+	model     string
+}
+
+// loadChannelModelDisabledWithTx returns the disable state of every (channel,
+// model) pair of channelIDs. The value is the Auto marker, which the alias
+// ability rebuild copies onto the derived row so automatic recovery still knows
+// which disables it may clear.
+func loadChannelModelDisabledWithTx(tx *gorm.DB, channelIDs []int) (map[channelModelDisabledKey]bool, error) {
+	if len(channelIDs) == 0 {
+		return nil, nil
+	}
+	var rows []ChannelModelDisabled
+	if err := tx.Where("channel_id IN ?", channelIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	disabled := make(map[channelModelDisabledKey]bool, len(rows))
+	for _, row := range rows {
+		disabled[channelModelDisabledKey{channelID: row.ChannelId, model: row.Model}] = row.Auto
+	}
+	return disabled, nil
+}
+
+// writeChannelModelDisabledWithTx records (enabled=false) or clears
+// (enabled=true) the durable disable row of one (channel, model) pair.
+func writeChannelModelDisabledWithTx(tx *gorm.DB, channelID int, modelName string, enabled bool, autoDisabled bool) error {
+	if enabled {
+		return clearChannelModelDisabledWithTx(tx, channelID, modelName, false)
+	}
+	row := ChannelModelDisabled{
+		ChannelId: channelID, Model: modelName, Auto: autoDisabled, UpdatedAt: common.GetTimestamp(),
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "channel_id"}, {Name: "model"}},
+		DoUpdates: clause.AssignmentColumns([]string{"auto", "updated_at"}),
+	}).Create(&row).Error
+}
+
+// clearChannelModelDisabledWithTx drops the durable disable rows of one
+// (channel, model) pair so the next rebuild re-enables it. autoOnly keeps
+// operator disables in place: automatic recovery must not override a human
+// decision.
+func clearChannelModelDisabledWithTx(tx *gorm.DB, channelID int, modelName string, autoOnly bool) error {
+	if tx == nil {
+		return gorm.ErrInvalidTransaction
+	}
+	query := tx.Where("channel_id = ? AND model = ?", channelID, modelName)
+	if autoOnly {
+		query = query.Where("auto = ?", true)
+	}
+	return query.Delete(&ChannelModelDisabled{}).Error
 }
 
 // UpdateAbilityStatusByTag remains the public convenience wrapper. It

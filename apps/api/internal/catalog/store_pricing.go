@@ -267,6 +267,18 @@ func updatePricing() {
 		vendorMap[vendors[i].Id] = &vendors[i]
 	}
 
+	// 模型广场只展示别名模型：没有 model_alias_profiles 行的模型无法经别名选择器
+	// 路由到，因此不进入 /api/pricing。别名定价来自以别名为键的比例设置，可见分组
+	// 来自档案本身——别名才是公开模型实体，分组不再从渠道能力反推。
+	var profiles []ModelAliasProfile
+	if err := dbx.DB.Find(&profiles).Error; err != nil {
+		common.SysLog(fmt.Sprintf("load model_alias_profiles error: %v", err))
+	}
+	aliasGroups := make(map[string][]string, len(profiles))
+	for i := range profiles {
+		aliasGroups[profiles[i].Alias] = splitAliasGroups(profiles[i].VisibleGroups)
+	}
+
 	// 初始化默认供应商映射
 	initDefaultVendorMapping(metaMap, vendorMap, enableAbilities)
 
@@ -381,9 +393,19 @@ func updatePricing() {
 
 	pricingMap = make([]Pricing, 0)
 	for model, groups := range modelGroupsMap {
+		visibleGroups, ok := aliasGroups[model]
+		// 无别名档案的模型不可路由，不能出现在模型广场。
+		if !ok {
+			continue
+		}
+		enableGroups := visibleGroups
+		if len(enableGroups) == 0 {
+			// 档案未声明分组时保留能力推导结果，避免展示一个无人可见的模型。
+			enableGroups = groups.Items()
+		}
 		pricing := Pricing{
 			ModelName:              model,
-			EnableGroup:            groups.Items(),
+			EnableGroup:            enableGroups,
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}
 

@@ -20,16 +20,20 @@ import (
 // group-isolated (non-granted) channel is never handed out.
 func TestSelectRouteUnitCacheOffResolvesChannelFromDB(t *testing.T) {
 	const alias = "cache-off-model"
+	t.Setenv("ALIAS_VISIBILITY_MODE", "alias")
 	db := withGroupIsolationRouteDB(t)
 
-	// One channel granted to "default", one granted only to "vip".
+	// Two members under one alias visible only to "default": alias-owned
+	// visibility grants both to that group, while "vip" sees nothing.
 	seedGroupIsolationChannel(t, db, 9101, []string{"default"}, alias)
-	seedGroupIsolationChannel(t, db, 9102, []string{"vip"}, alias)
+	seedGroupIsolationChannel(t, db, 9102, []string{"default"}, alias)
 
 	prevMemoryCache := common.MemoryCacheEnabled
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
 	common.MemoryCacheEnabled = false
 	// Leave the memory index unbuilt: this is the real cache-off state
 	// InitChannelCache produces (it early-returns before assigning channelsIDM).
@@ -37,12 +41,16 @@ func TestSelectRouteUnitCacheOffResolvesChannelFromDB(t *testing.T) {
 	channelsIDM = nil
 	group2model2channels = nil
 	alias2routes = nil
+	aliasLayersByAlias = nil
+	aliasMembersByLayer = nil
 	channelSyncLock.Unlock()
 	t.Cleanup(func() {
 		channelSyncLock.Lock()
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
 		channelSyncLock.Unlock()
 		common.MemoryCacheEnabled = prevMemoryCache
 	})
@@ -50,33 +58,34 @@ func TestSelectRouteUnitCacheOffResolvesChannelFromDB(t *testing.T) {
 	ClearUnitHealthCache()
 	t.Cleanup(ClearUnitHealthCache)
 
-	// The granted channel must be selectable despite the missing index. With a
-	// single eligible route, SelectRouteUnit is deterministic for any rnd value.
+	// The granted group must resolve a member despite the missing index.
 	selected, err := SelectRouteUnit("default", alias, "", 0, nil, 0, nil)
 	require.NoError(t, err)
 	require.NotNil(t, selected, "cache-off path must resolve the granted channel from the DB")
-	assert.Equal(t, 9101, selected.ChannelId, "the granted channel must be selected")
+	assert.Contains(t, []int{9101, 9102}, selected.ChannelId, "both alias members are visible to default")
 	assert.Equal(t, alias, selected.UpstreamModel)
 
-	// A group-isolated (vip-only) channel must never be handed to default, and
-	// an unknown group must select nothing (fail-closed isolation boundary).
-	vipOnly, vipErr := SelectRouteUnit("default", alias, "", 0,
-		map[RouteKey]bool{{ChannelId: 9101, KeyIndex: 0, Model: alias}: true}, 0, nil)
-	require.NoError(t, vipErr)
-	assert.Nil(t, vipOnly, "excluding the only granted route must leave nothing selectable")
+	// Excluding every member leaves nothing selectable.
+	excluded := map[RouteKey]bool{
+		{ChannelId: 9101, KeyIndex: 0, Model: alias}: true,
+		{ChannelId: 9102, KeyIndex: 0, Model: alias}: true,
+	}
+	none, err := SelectRouteUnit("default", alias, "", 0, excluded, 0, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none, "excluding every member must leave nothing selectable")
+
 	unknown, err := SelectRouteUnit("no-such-group", alias, "", 0, nil, 0, nil)
 	require.NoError(t, err)
 	assert.Nil(t, unknown, "an ungranted group must select nothing")
 
-	// Sanity: the vip group still reaches its own granted channel.
-	vipSelected, vipErr := SelectRouteUnit("vip", alias, "", 0, nil, 0, nil)
-	require.NoError(t, vipErr)
-	require.NotNil(t, vipSelected, "vip must reach its granted channel")
-	assert.Equal(t, 9102, vipSelected.ChannelId)
+	vip, err := SelectRouteUnit("vip", alias, "", 0, nil, 0, nil)
+	require.NoError(t, err)
+	assert.Nil(t, vip, "a group outside the alias's visible groups must select nothing")
 }
 
 func TestSelectRouteUnitCacheOffEnforcesChannelRestrictions(t *testing.T) {
 	const alias = "restricted-cache-off-model"
+	t.Setenv("ALIAS_VISIBILITY_MODE", "alias")
 	tests := []struct {
 		name        string
 		channel     *Channel
@@ -122,22 +131,31 @@ func TestSelectRouteUnitCacheOffEnforcesChannelRestrictions(t *testing.T) {
 			db := withGroupIsolationRouteDB(t)
 			seedGroupIsolationChannel(t, db, 9201, []string{"default"}, alias)
 			require.NoError(t, db.Model(&Channel{}).Where("id = ?", 9201).Updates(tt.channel).Error)
-			require.NoError(t, db.Model(&ChannelModelRoute{}).Where("channel_id = ?", 9201).Update("key_index", tt.keyIndex).Error)
+			// Selection reads the alias member's key index now, not the shadow
+			// channel_model_routes row.
+			require.NoError(t, db.Model(&ModelAliasRouteMember{}).
+				Where("channel_id = ?", 9201).Update("key_index", tt.keyIndex).Error)
 			prevMemoryCache := common.MemoryCacheEnabled
 			prevGroups := group2model2channels
 			prevIDM := channelsIDM
 			prevAliasRoutes := alias2routes
+			prevAliasLayers := aliasLayersByAlias
+			prevAliasMembers := aliasMembersByLayer
 			common.MemoryCacheEnabled = false
 			channelSyncLock.Lock()
 			channelsIDM = nil
 			group2model2channels = nil
 			alias2routes = nil
+			aliasLayersByAlias = nil
+			aliasMembersByLayer = nil
 			channelSyncLock.Unlock()
 			t.Cleanup(func() {
 				channelSyncLock.Lock()
 				group2model2channels = prevGroups
 				channelsIDM = prevIDM
 				alias2routes = prevAliasRoutes
+				aliasLayersByAlias = prevAliasLayers
+				aliasMembersByLayer = prevAliasMembers
 				channelSyncLock.Unlock()
 				common.MemoryCacheEnabled = prevMemoryCache
 			})

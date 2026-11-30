@@ -21,18 +21,21 @@ func resetPricingEndpointTestTables(t *testing.T) {
 	previousDB := dbx.DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&catalog.Channel{}, &catalog.Ability{}, &catalog.Model{}, &catalog.Vendor{}))
+	require.NoError(t, db.AutoMigrate(
+		&catalog.Channel{}, &catalog.Ability{}, &catalog.Model{}, &catalog.Vendor{},
+		&catalog.ModelAliasProfile{},
+	))
 	dbx.DB = db
 	dbinfra.InitDialectColumns()
 	originalMemoryCacheEnabled := common.MemoryCacheEnabled
 	common.MemoryCacheEnabled = true
-	for _, table := range []string{"abilities", "channels", "models", "vendors"} {
+	for _, table := range []string{"abilities", "channels", "models", "vendors", "model_alias_profiles"} {
 		require.NoError(t, dbx.DB.Exec("DELETE FROM "+table).Error)
 	}
 	catalog.InitChannelCache()
 	catalog.InvalidatePricingCache()
 	t.Cleanup(func() {
-		for _, table := range []string{"abilities", "channels", "models", "vendors"} {
+		for _, table := range []string{"abilities", "channels", "models", "vendors", "model_alias_profiles"} {
 			require.NoError(t, dbx.DB.Exec("DELETE FROM "+table).Error)
 		}
 		catalog.InitChannelCache()
@@ -65,6 +68,16 @@ func insertPricingEndpointAbility(t *testing.T, channelID int, modelName string)
 		ChannelId: channelID,
 		Enabled:   true,
 	}).Error)
+	// The model plaza only lists alias-backed models, so every ability used by
+	// these endpoint tests needs the profile row that makes it routable.
+	var profiles int64
+	require.NoError(t, dbx.DB.Model(&catalog.ModelAliasProfile{}).
+		Where("alias = ?", modelName).Count(&profiles).Error)
+	if profiles == 0 {
+		require.NoError(t, dbx.DB.Create(&catalog.ModelAliasProfile{
+			Alias: modelName, VisibleGroups: "default", UpdatedAt: common.GetTimestamp(),
+		}).Error)
+	}
 }
 
 func pricingEndpointAdvancedCustomConfig(routes ...dto.AdvancedCustomRoute) dto.ChannelOtherSettings {

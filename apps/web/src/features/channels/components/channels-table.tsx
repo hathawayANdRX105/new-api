@@ -471,6 +471,7 @@ export function ChannelsTable() {
 
   return (
     <DataTablePage
+      paginationInFooter={false}
       table={table}
       columns={columns}
       isLoading={isLoading}

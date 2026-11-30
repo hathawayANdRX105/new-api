@@ -1,15 +1,16 @@
 package channel
 
 import (
+	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/internal/common/dbx"
-	"github.com/QuantumNous/new-api/internal/transport/fiberadapter"
 	"strings"
 	"testing"
 
 	ratio_setting "github.com/QuantumNous/new-api/internal/catalog/configure_ratio"
 	"github.com/QuantumNous/new-api/internal/common"
+	"github.com/QuantumNous/new-api/internal/common/dbx"
 	"github.com/QuantumNous/new-api/internal/constant"
+	"github.com/QuantumNous/new-api/internal/transport/fiberadapter"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,7 +31,10 @@ func setupChannelSelectAutoGroupsTest(t *testing.T) *gorm.DB {
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelRouting{}))
+	require.NoError(t, db.AutoMigrate(
+		&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelRouting{},
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{},
+	))
 	dbx.DB = db
 	common.MemoryCacheEnabled = true
 	common.RetryTimes = 0
@@ -61,7 +65,6 @@ func setupChannelSelectAutoGroupsTest(t *testing.T) *gorm.DB {
 
 	return db
 }
-
 func createChannelSelectAutoGroupsChannel(t *testing.T, db *gorm.DB, id int, group, modelName string) {
 	t.Helper()
 	require.NoError(t, db.Create(&Channel{
@@ -79,9 +82,27 @@ func createChannelSelectAutoGroupsChannel(t *testing.T, db *gorm.DB, id int, gro
 		ChannelId: id,
 		Enabled:   true,
 	}).Error)
-	// Selection resolves a route unit, so the row the selector actually reads has
-	// to exist: InitChannelCache builds group2alias2routes from this table, and a
-	// channel without one is invisible to the pool no matter what its ability says.
+
+	// The selector resolves candidates from the alias layers/members, so the
+	// alias side has to exist too; the test pre-creates the profile with both
+	// groups so the ability rows below stay the eligibility authority.
+	var profile ModelAliasProfile
+	if err := db.Where("alias = ?", modelName).Take(&profile).Error; err != nil {
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		require.NoError(t, db.Create(&ModelAliasProfile{Alias: modelName, VisibleGroups: group}).Error)
+	}
+	var layer ModelAliasRouteLayer
+	err := db.Where("alias = ? AND kind = ?", modelName, "all").Take(&layer).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		layer = ModelAliasRouteLayer{Alias: modelName, Kind: "all", Enabled: true}
+		require.NoError(t, db.Create(&layer).Error)
+	} else {
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Create(&ModelAliasRouteMember{
+		LayerId: layer.Id, ChannelId: id, KeyIndex: 0, UpstreamModel: modelName, Enabled: true,
+	}).Error)
+	// Shadow bookkeeping row kept for parity with the channel sync.
 	require.NoError(t, db.Create(&ChannelModelRoute{
 		PublicModelAlias: modelName,
 		ChannelId:        id,
@@ -95,6 +116,9 @@ func createChannelSelectAutoGroupsChannel(t *testing.T, db *gorm.DB, id int, gro
 func TestCacheGetRandomSatisfiedChannelUsesTokenAutoGroupsWhenGlobalAutoIsEmpty(t *testing.T) {
 	db := setupChannelSelectAutoGroupsTest(t)
 	const modelName = "auto-groups-runtime-model"
+	// The alias is visible to both groups; the ability rows seeded per channel
+	// below remain the per-group eligibility authority (intersection semantics).
+	require.NoError(t, db.Create(&ModelAliasProfile{Alias: modelName, VisibleGroups: "default,vip"}).Error)
 	createChannelSelectAutoGroupsChannel(t, db, 2101, "vip", modelName)
 	createChannelSelectAutoGroupsChannel(t, db, 2102, "default", modelName)
 	InitChannelCache()

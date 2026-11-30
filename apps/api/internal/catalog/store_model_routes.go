@@ -94,10 +94,11 @@ func expandChannelModelRoutes(channel *Channel, overrides map[string]int) []Chan
 		return nil
 	}
 	models := channel.GetModels()
-	// A channel with no group serves nobody, so it gets no route units. The group
-	// list itself is not a route dimension; it is only checked for emptiness here
-	// and enforced per request at selection time.
-	if len(models) == 0 || len(channel.GetGroups()) == 0 {
+	// A channel with no models serves nobody, so it gets no route units. The
+	// group list is not a route dimension: aliases own visibility now, so a
+	// channel with an empty group list still produces route rows and the alias
+	// that carries it decides who may reach them.
+	if len(models) == 0 {
 		return nil
 	}
 
@@ -242,14 +243,41 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 	err := tx.First(&channel, channelID).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return tx.Where("channel_id = ?", channelID).Delete(&ChannelModelRoute{}).Error
+			if err := tx.Where("channel_id = ?", channelID).Delete(&ChannelModelRoute{}).Error; err != nil {
+				return err
+			}
+			return RebuildAliasAbilitiesForChannel(tx, channelID)
 		}
 		return err
 	}
 
 	expected := expandChannelModelRoutes(&channel, modelRoutingWeightOverrides(tx, channel.Id))
 	if len(expected) == 0 {
-		return tx.Where("channel_id = ?", channelID).Delete(&ChannelModelRoute{}).Error
+		// The channel serves no model now, so every alias member and unit-health
+		// row pointing at it is unreachable. Resolve the aliases before deleting
+		// the members: afterwards the rebuild can no longer find them from here.
+		aliases, err := aliasNamesForChannelWithTx(tx, channelID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Where("channel_id = ?", channelID).Delete(&ChannelModelRoute{}).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable(&ModelAliasRouteMember{}) {
+			if err := deleteAliasRouteMembersByChannelIDsWithTx(tx, []int{channelID}); err != nil {
+				return err
+			}
+		}
+		for _, alias := range aliases {
+			if err := rebuildAliasAbilitiesForAliasWithTx(tx, alias); err != nil {
+				return err
+			}
+		}
+		if err := deleteUnitHealthNotInModelsWithTx(tx, channelID, nil); err != nil {
+			return err
+		}
+		pressureRecomputeTotals(tx)
+		return nil
 	}
 
 	// Fetch existing rows for this channel
@@ -278,6 +306,28 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 		}
 	}
 
+	// A removed route unit leaves its alias member behind: the member is what
+	// the selector reads, so a model dropped from the channel (or renamed by
+	// model_mapping) would keep serving through the stale row. Capture the
+	// removed keys before the delete below so the matching members go with them.
+	removedKeys := make([]routeUnitKey, 0, len(existing))
+	removedAliases := make(map[string]struct{})
+	removedSeen := make(map[routeUnitKey]struct{}, len(existing))
+	for _, r := range existing {
+		key := routeUnitKeyOf(r)
+		if _, ok := expectedSet[key]; ok {
+			continue
+		}
+		if key.PublicModelAlias != "" {
+			removedAliases[key.PublicModelAlias] = struct{}{}
+		}
+		if _, seen := removedSeen[key]; seen {
+			continue
+		}
+		removedSeen[key] = struct{}{}
+		removedKeys = append(removedKeys, key)
+	}
+
 	// Delete stale rows (in existing but not in expected) — batch by primary key.
 	// A pre-existing duplicate (from the group-scoped schema, collapsed by the
 	// migration) also lands here: the second row's key is already accounted for,
@@ -301,6 +351,11 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 			return err
 		}
 	}
+	if len(removedKeys) > 0 && tx.Migrator().HasTable(&ModelAliasRouteMember{}) {
+		if err := deleteAliasRouteMembersForRemovedKeysWithTx(tx, removedKeys); err != nil {
+			return err
+		}
+	}
 
 	// Insert missing rows. MutateGatewayRouting serializes all route mutations in a single
 	// transaction, so the missing set is computed inside the same tx and conflicts cannot occur.
@@ -311,6 +366,32 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 			}
 		}
 	}
+	// A channel edit can add models, and every channel model must be routable
+	// through an alias without an administrator opening the alias tree first.
+	// The rows are provisioned before the rebuild so the aliases they create are
+	// part of the same re-derivation, and the rebuild below covers them because
+	// it resolves the aliases from the members this channel just gained.
+	if _, err := ensureAliasRoutesForChannelRows(tx, channelID); err != nil {
+		return err
+	}
+	// Alias ability rows encode the alias's visible groups, the member flags,
+	// the channel status and the durable per-model disable table, so every one
+	// of those edits must refresh them here: all channel mutations funnel
+	// through this sync. Rebuilding before the derive below matters — the derive
+	// compares route rows against the ability table, so it must read rows that
+	// already reflect the edit.
+	if err := RebuildAliasAbilitiesForChannel(tx, channelID); err != nil {
+		return err
+	}
+	// RebuildAliasAbilitiesForChannel resolves the aliases from the members the
+	// channel still has; an alias whose last member on this channel was just
+	// removed is absent from that set, so replay it explicitly to drop the
+	// channel's stale ability rows.
+	for alias := range removedAliases {
+		if err := rebuildAliasAbilitiesForAliasWithTx(tx, alias); err != nil {
+			return err
+		}
+	}
 	// Route candidacy must agree with the ability table: a model disabled at
 	// ability level (e.g. DisableChannelModel after repeated cooldowns) must not
 	// keep serving through a route row that still says enabled. Deriving here
@@ -318,6 +399,16 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 	// status flips — without each having to remember the rule.
 	if err := deriveRouteEnabledFromAbilities(tx, channelID); err != nil {
 		return err
+	}
+	// Channel edits can drop models, and the old UpdateAbilities path pruned the
+	// unit-health rows of models a channel no longer serves. Abilities are no
+	// longer rebuilt there, so the sync path owns that cleanup. It runs after
+	// route reconciliation so the models that survived keep their state.
+	if len(staleIDs) > 0 || len(missing) > 0 {
+		if err := deleteUnitHealthNotInModelsWithTx(tx, channelID, channel.GetModels()); err != nil {
+			return err
+		}
+		pressureRecomputeTotals(tx)
 	}
 	return nil
 }

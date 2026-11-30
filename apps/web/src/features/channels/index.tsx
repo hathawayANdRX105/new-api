@@ -18,10 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 
 import { Main } from '@/components/layout'
+import { Button } from '@/components/ui/button'
 import { PageFooterProvider } from '@/components/layout/components/page-footer'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { ModelPricingSection } from '@/features/system-settings/models/model-pricing-section'
 import type { RatioTabId } from '@/features/system-settings/models/ratio-settings-card'
 import { SettingsPageProvider } from '@/features/system-settings/components/settings-page-context'
@@ -50,9 +52,17 @@ const PRICING_TABS: {
   labelKey: string
   cardTab: RatioTabId
 }[] = [
-  { id: 'pricing-models', labelKey: 'Pricing', cardTab: 'models' },
   { id: 'pricing-tools', labelKey: 'Tool prices', cardTab: 'tool-prices' },
 ]
+
+function channelTabClass(active: boolean) {
+  return cn(
+    'inline-flex items-center justify-center rounded-md border px-3 py-1 text-sm font-medium transition-colors disabled:opacity-50',
+    active
+      ? 'bg-background text-foreground border-input shadow-sm'
+      : 'bg-transparent text-muted-foreground hover:bg-muted'
+  )
+}
 
 function ChannelsContent() {
   const { t } = useTranslation()
@@ -75,6 +85,7 @@ function ChannelsContent() {
     useState<HTMLDivElement | null>(null)
   const [pricingActionsContainer, setPricingActionsContainer] =
     useState<HTMLDivElement | null>(null)
+  const scrollAnchorRef = useRef<HTMLElement | null>(null)
   const createScrollContainerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -86,6 +97,23 @@ function ChannelsContent() {
 
     return () => cancelAnimationFrame(frameId)
   }, [pageTab])
+
+  const scrollContent = (toTop: boolean) => {
+    let node: HTMLElement | null = scrollAnchorRef.current
+    while (node) {
+      const style = getComputedStyle(node)
+      if (
+        /(auto|scroll)/.test(style.overflowY) &&
+        node.scrollHeight > node.clientHeight
+      ) {
+        break
+      }
+      node = node.parentElement
+    }
+    const target: Element =
+      node ?? document.scrollingElement ?? document.documentElement
+    target.scrollTo({ top: toTop ? 0 : target.scrollHeight, behavior: 'smooth' })
+  }
 
   return (
     <>
@@ -108,12 +136,51 @@ function ChannelsContent() {
               }}
               className='flex h-full min-h-0 flex-col'
             >
-              <header className='shrink-0 space-y-2 px-3 pt-3 pb-3 sm:px-4 sm:pt-5'>
-                {/* 第一行：标题 + 当前页签的操作按钮（窄屏时按钮换行，不出现滚动条） */}
+              <header ref={scrollAnchorRef} className='shrink-0 space-y-2 px-3 pt-3 pb-3 sm:px-4 sm:pt-5'>
+                {/* 标题行：标题 + 页签 + 当前页签的操作按钮（窄屏自动换行） */}
                 <div className='flex flex-wrap items-center gap-3'>
                   <h1 className='shrink-0 text-xl font-semibold tracking-tight sm:text-2xl'>
                     {t('Channel Management')}
                   </h1>
+                  <div className='flex flex-wrap items-center gap-2'>
+                  <button
+                    type='button'
+                    role='tab'
+                    aria-selected={pageTab === 'create'}
+                    disabled={!canCreateChannel}
+                    onClick={() => {
+                      setCurrentRow(null)
+                      setPageTab('create')
+                    }}
+                    className={channelTabClass(pageTab === 'create')}
+                  >
+                    <span className='sm:hidden'>{t('Create')}</span>
+                    <span className='hidden sm:inline'>{t('Create Channel')}</span>
+                  </button>
+                  <button
+                    type='button'
+                    role='tab'
+                    aria-selected={pageTab === 'channels'}
+                    onClick={() => setPageTab('channels')}
+                    className={channelTabClass(pageTab === 'channels')}
+                  >
+                    {t('Channels')}
+                  </button>
+                  {canEditModelPricing
+                    ? PRICING_TABS.map((tab) => (
+                        <button
+                          key={tab.id}
+                          type='button'
+                          role='tab'
+                          aria-selected={pageTab === tab.id}
+                          onClick={() => setPageTab(tab.id)}
+                          className={channelTabClass(pageTab === tab.id)}
+                        >
+                          {t(tab.labelKey)}
+                        </button>
+                      ))
+                    : null}
+                </div>
                   <div className='ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2'>
                     <div
                       className={cn(
@@ -142,46 +209,6 @@ function ChannelsContent() {
                       )}
                     />
                   </div>
-                </div>
-
-                {/* 第二行：页签 */}
-                <div className='no-scrollbar w-full max-w-full overflow-x-auto overflow-y-hidden sm:overflow-visible'>
-                  <TabsList
-                    className={cn(
-                      'flex w-max flex-nowrap',
-                      canEditModelPricing
-                        ? 'sm:grid sm:w-fit sm:grid-cols-5'
-                        : 'sm:grid sm:w-fit sm:grid-cols-2'
-                    )}
-                  >
-                    <TabsTrigger
-                      value='create'
-                      disabled={!canCreateChannel}
-                      className='flex-none px-4 text-sm max-sm:px-3'
-                    >
-                      <span className='sm:hidden'>{t('Create')}</span>
-                      <span className='hidden sm:inline'>
-                        {t('Create Channel')}
-                      </span>
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value='channels'
-                      className='flex-none px-4 text-sm max-sm:px-3'
-                    >
-                      {t('Channels')}
-                    </TabsTrigger>
-                    {canEditModelPricing
-                      ? PRICING_TABS.map((tab) => (
-                          <TabsTrigger
-                            key={tab.id}
-                            value={tab.id}
-                            className='flex-none px-4 text-sm max-sm:px-3'
-                          >
-                            {t(tab.labelKey)}
-                          </TabsTrigger>
-                        ))
-                      : null}
-                  </TabsList>
                 </div>
               </header>
 
@@ -234,6 +261,28 @@ function ChannelsContent() {
                 hidden={pageTab !== 'channels'}
               />
             </Tabs>
+            <div className='fixed right-4 bottom-6 z-40 flex flex-col gap-1'>
+              <Button
+                type='button'
+                variant='outline'
+                size='icon-sm'
+                className='bg-[var(--float-surface)] shadow-md'
+                aria-label={t('Back to top')}
+                onClick={() => scrollContent(true)}
+              >
+                <ArrowUp className='size-4' />
+              </Button>
+              <Button
+                type='button'
+                variant='outline'
+                size='icon-sm'
+                className='bg-[var(--float-surface)] shadow-md'
+                aria-label={t('Back to bottom')}
+                onClick={() => scrollContent(false)}
+              >
+                <ArrowDown className='size-4' />
+              </Button>
+            </div>
           </Main>
         </PageFooterProvider>
       </SettingsPageProvider>

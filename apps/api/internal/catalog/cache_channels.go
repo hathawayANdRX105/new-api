@@ -50,6 +50,7 @@ func InitChannelCache() {
 	// group with one model, whereas the cross product invents pairs that no ability
 	// grants whenever the two lists disagree.
 	newGroup2model2channels := make(map[string]map[string][]int)
+	newAliasLayers, newAliasMembers, newAliasPricings := loadAliasRouteCacheSnapshot()
 	enabledChannels := make(map[int]struct{}, len(channels))
 	for _, channel := range channels {
 		if channel.Status == common.ChannelStatusEnabled {
@@ -88,6 +89,7 @@ func InitChannelCache() {
 	}
 	channelsIDM = newChannelId2channel
 	channel2advancedCustomConfig = newChannel2advancedCustomConfig
+	publishAliasRouteCache(newAliasLayers, newAliasMembers, newAliasPricings)
 	buildGroupAliasRoutesFromDB()
 	buildDispatchCachesFromDB()
 	channelSyncLock.Unlock()

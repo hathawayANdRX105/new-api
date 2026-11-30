@@ -28,26 +28,37 @@ func withChannelCacheFixture(t *testing.T, channels []*Channel, group, modelName
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
 	prevMemoryCache := common.MemoryCacheEnabled
 	t.Cleanup(func() {
 		channelSyncLock.Lock()
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
 		channelSyncLock.Unlock()
 		common.MemoryCacheEnabled = prevMemoryCache
 	})
 
 	ids := make([]int, 0, len(channels))
 	idm := make(map[int]*Channel, len(channels))
+	layer := ModelAliasRouteLayer{Id: 1, Alias: modelName, Kind: "all", Enabled: true}
+	members := make([]ModelAliasRouteMember, 0, len(channels))
 	aliasRoutes := make(map[string][]routeCandidate)
-	for _, ch := range channels {
+	for i, ch := range channels {
 		ids = append(ids, ch.Id)
 		idm[ch.Id] = ch
-		if aliasRoutes[group] == nil {
+		member := ModelAliasRouteMember{
+			Id: i + 1, LayerId: layer.Id, ChannelId: ch.Id, KeyIndex: 0,
+			UpstreamModel: modelName, Enabled: true,
 		}
+		members = append(members, member)
 		aliasRoutes[modelName] = append(aliasRoutes[modelName], routeCandidate{
 			routeId:       ch.Id,
+			layerId:       layer.Id,
+			memberId:      member.Id,
 			channelId:     ch.Id,
 			keyIndex:      0,
 			upstreamModel: modelName,
@@ -59,6 +70,8 @@ func withChannelCacheFixture(t *testing.T, channels []*Channel, group, modelName
 	group2model2channels = map[string]map[string][]int{group: {modelName: ids}}
 	channelsIDM = idm
 	alias2routes = aliasRoutes
+	aliasLayersByAlias = map[string][]ModelAliasRouteLayer{modelName: {layer}}
+	aliasMembersByLayer = map[int][]ModelAliasRouteMember{layer.Id: members}
 	channelSyncLock.Unlock()
 	common.MemoryCacheEnabled = true
 }
@@ -132,8 +145,8 @@ func TestExcludeSetIsPerRouteUnitNotPerChannel(t *testing.T) {
 	withChannelCacheFixture(t, []*Channel{ch}, group, modelName, map[int]int{9110: 100})
 	channelSyncLock.Lock()
 	alias2routes[modelName] = []routeCandidate{
-		{routeId: 1, channelId: 9110, keyIndex: 0, upstreamModel: modelName, staticWeight: 100},
-		{routeId: 2, channelId: 9110, keyIndex: 1, upstreamModel: modelName, staticWeight: 100},
+		{routeId: 1, layerId: 1, memberId: 1, channelId: 9110, keyIndex: 0, upstreamModel: modelName, staticWeight: 100},
+		{routeId: 2, layerId: 1, memberId: 2, channelId: 9110, keyIndex: 1, upstreamModel: modelName, staticWeight: 100},
 	}
 	channelSyncLock.Unlock()
 

@@ -45,6 +45,7 @@ const (
 	ContextKeyChannelKey               ContextKey = "channel_key"
 	ContextKeyRouteStatsHandle         ContextKey = "route_stats_handle"
 	ContextKeySelectedRoute            ContextKey = "selected_route"
+	ContextKeyRoutePricingId           ContextKey = "route_pricing_id"
 	// ContextKeyRoutePath labels how a route unit was selected.
 	ContextKeyRoutePath ContextKey = "route_path"
 

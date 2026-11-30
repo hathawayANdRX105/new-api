@@ -21,12 +21,18 @@ func withRouteUnitFixture(t *testing.T, channels []*Channel, group, alias string
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
+	prevAliasPricings := aliasRoutePricingByID
 	prevMemoryCache := common.MemoryCacheEnabled
 	t.Cleanup(func() {
 		channelSyncLock.Lock()
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
+		aliasRoutePricingByID = prevAliasPricings
 		channelSyncLock.Unlock()
 		common.MemoryCacheEnabled = prevMemoryCache
 	})
@@ -48,14 +54,35 @@ func withRouteUnitFixture(t *testing.T, channels []*Channel, group, alias string
 	channelsIDM = idm
 	channel2advancedCustomConfig = advancedCustomConfig
 
-	// Build alias2routes from provided routes — priorities resolved from the
-	// idm snapshot exactly as buildGroupAliasRoutesFromDB does in production.
+	// The selector reads a candidate together with the context layer that owns
+	// it, so every route fixture lives under one catch-all layer per alias —
+	// exactly the layer channel sync provisions.
 	alias2routes = make(map[string][]routeCandidate)
+	aliasLayersByAlias = make(map[string][]ModelAliasRouteLayer)
+	aliasMembersByLayer = make(map[int][]ModelAliasRouteMember)
+	aliasRoutePricingByID = make(map[int]*ModelAliasRoutePricing)
+	allLayerByAlias := make(map[string]ModelAliasRouteLayer)
+	nextLayerID, nextMemberID := 1, 1
 	for _, r := range routes {
+		layer, ok := allLayerByAlias[r.PublicModelAlias]
+		if !ok {
+			layer = ModelAliasRouteLayer{Id: nextLayerID, Alias: r.PublicModelAlias, Kind: "all", Enabled: true}
+			nextLayerID++
+			allLayerByAlias[r.PublicModelAlias] = layer
+			aliasLayersByAlias[r.PublicModelAlias] = append(aliasLayersByAlias[r.PublicModelAlias], layer)
+		}
+		member := ModelAliasRouteMember{
+			Id: nextMemberID, LayerId: layer.Id, ChannelId: r.ChannelId,
+			KeyIndex: r.KeyIndex, UpstreamModel: r.UpstreamModel, Enabled: r.Enabled,
+		}
+		nextMemberID++
+		aliasMembersByLayer[layer.Id] = append(aliasMembersByLayer[layer.Id], member)
 		alias2routes[r.PublicModelAlias] = append(
 			alias2routes[r.PublicModelAlias],
 			routeCandidate{
 				routeId:       r.Id,
+				layerId:       layer.Id,
+				memberId:      member.Id,
 				channelId:     r.ChannelId,
 				keyIndex:      r.KeyIndex,
 				upstreamModel: r.UpstreamModel,
@@ -71,6 +98,9 @@ func withRouteUnitFixture(t *testing.T, channels []*Channel, group, alias string
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
+		aliasRoutePricingByID = prevAliasPricings
 		channelSyncLock.Unlock()
 		common.MemoryCacheEnabled = prevMemoryCache
 	}
@@ -242,14 +272,33 @@ func TestSelectRouteUnit_ExcludeRoutes(t *testing.T) {
 func TestSelectRouteUnit_DisabledRouteExcluded(t *testing.T) {
 	const group, alias = "test-group", "test-model"
 
-	// Production index boundary: the selector never sees disabled route rows —
-	// they are dropped when the alias->route index is built from the DB, so a
-	// disabled channel's row cannot be selected no matter what the draw is.
+	// Production index boundary: the selector never sees a disabled member —
+	// the alias->route index is built from enabled members only, so a disabled
+	// channel's row cannot be selected no matter what the draw is.
 	cleanupDB := withRouteDB(t)
 	defer cleanupDB()
+	require.NoError(t, dbx.DB.AutoMigrate(
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{}, &ModelAliasRoutePricing{},
+	))
 
 	ch1 := testRouteChannel(1006, false, []string{"sk-1"}, nil)
 	ch2 := testRouteChannel(1007, false, []string{"sk-2"}, nil)
+	require.NoError(t, dbx.DB.Create(ch1).Error)
+	require.NoError(t, dbx.DB.Create(ch2).Error)
+	for _, channelID := range []int{1006, 1007} {
+		require.NoError(t, dbx.DB.Create(&Ability{
+			Group: group, Model: alias, ChannelId: channelID, Enabled: true,
+		}).Error)
+	}
+	layer := ModelAliasRouteLayer{Alias: alias, Kind: "all", Enabled: true}
+	require.NoError(t, dbx.DB.Create(&layer).Error)
+	require.NoError(t, dbx.DB.Create(&ModelAliasRouteMember{
+		LayerId: layer.Id, ChannelId: 1006, KeyIndex: 0, UpstreamModel: "upstream-1", Enabled: true,
+	}).Error)
+	require.NoError(t, dbx.DB.Create(&ModelAliasRouteMember{
+		LayerId: layer.Id, ChannelId: 1007, KeyIndex: 0, UpstreamModel: "upstream-2", Enabled: false,
+	}).Error)
+	// Route rows stay as shadow bookkeeping; selection reads the member flag.
 	require.NoError(t, dbx.DB.Create(&ChannelModelRoute{
 		Id: 1, PublicModelAlias: alias, ChannelId: 1006, KeyIndex: 0,
 		UpstreamModel: "upstream-1", StaticWeight: 100, Enabled: true,
@@ -262,16 +311,20 @@ func TestSelectRouteUnit_DisabledRouteExcluded(t *testing.T) {
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
+	prevAliasPricings := aliasRoutePricingByID
 	prevMemoryCache := common.MemoryCacheEnabled
-	channelSyncLock.Lock()
-	group2model2channels = map[string]map[string][]int{group: {alias: {1006, 1007}}}
-	channelsIDM = map[int]*Channel{1006: ch1, 1007: ch2}
-	buildGroupAliasRoutesFromDB()
-	channelSyncLock.Unlock()
 	common.MemoryCacheEnabled = true
+	InitChannelCache()
 	t.Cleanup(func() {
 		channelSyncLock.Lock()
-		group2model2channels, channelsIDM, alias2routes = prevGroups, prevIDM, prevAliasRoutes
+		group2model2channels = prevGroups
+		channelsIDM = prevIDM
+		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
+		aliasRoutePricingByID = prevAliasPricings
 		channelSyncLock.Unlock()
 		common.MemoryCacheEnabled = prevMemoryCache
 	})
@@ -284,7 +337,7 @@ func TestSelectRouteUnit_DisabledRouteExcluded(t *testing.T) {
 		selected, err := SelectRouteUnit(group, alias, "", 0, nil, 0, rnd)
 		require.NoError(t, err)
 		require.NotNil(t, selected)
-		assert.Equal(t, 1006, selected.ChannelId, "the enabled route is served; the disabled row never entered the index")
+		assert.Equal(t, 1006, selected.ChannelId, "the enabled member is served; the disabled member never entered the index")
 	}
 }
 
@@ -459,29 +512,40 @@ func TestSelectRouteUnit_NormalizedAliasFallback(t *testing.T) {
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
 	prevMemoryCache := common.MemoryCacheEnabled
 	t.Cleanup(func() {
 		channelSyncLock.Lock()
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
 		channelSyncLock.Unlock()
 		common.MemoryCacheEnabled = prevMemoryCache
 	})
 
 	ids := []int{4001}
 	idm := map[int]*Channel{4001: ch}
+	layer := ModelAliasRouteLayer{Id: 1, Alias: normalizedAlias, Kind: "all", Enabled: true}
+	member := ModelAliasRouteMember{
+		Id: 1, LayerId: layer.Id, ChannelId: 4001, KeyIndex: 0,
+		UpstreamModel: "upstream-normalized", Enabled: true,
+	}
 	channelSyncLock.Lock()
 	// Eligibility and route rows are both derived from channel.Models, so they key
 	// on the same string — the normalized alias the operator configured.
 	group2model2channels = map[string]map[string][]int{group: {normalizedAlias: ids}}
 	channelsIDM = idm
-	if alias2routes == nil {
-		alias2routes = make(map[string][]routeCandidate)
-	}
-	alias2routes[normalizedAlias] = []routeCandidate{
-		{routeId: 1, channelId: 4001, keyIndex: 0, upstreamModel: "upstream-normalized", staticWeight: 100},
-	}
+	alias2routes = map[string][]routeCandidate{normalizedAlias: {
+		{
+			routeId: 1, layerId: layer.Id, memberId: member.Id, channelId: 4001,
+			keyIndex: 0, upstreamModel: "upstream-normalized", staticWeight: 100,
+		},
+	}}
+	aliasLayersByAlias = map[string][]ModelAliasRouteLayer{normalizedAlias: {layer}}
+	aliasMembersByLayer = map[int][]ModelAliasRouteMember{layer.Id: {member}}
 	channelSyncLock.Unlock()
 	common.MemoryCacheEnabled = true
 

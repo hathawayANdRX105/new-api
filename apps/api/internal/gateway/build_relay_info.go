@@ -186,6 +186,7 @@ func genBaseRelayInfo(c contract.Context, request dto.Request) *relaycommon.Rela
 		UserEmail:  common.GetContextKeyString(c, constant.ContextKeyUserEmail),
 
 		OriginModelName: common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
+		RoutePricingId:  common.GetContextKeyInt(c, constant.ContextKeyRoutePricingId),
 
 		TokenId:        common.GetContextKeyInt(c, constant.ContextKeyTokenId),
 		TokenKey:       common.GetContextKeyString(c, constant.ContextKeyTokenKey),

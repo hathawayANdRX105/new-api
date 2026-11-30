@@ -3,6 +3,7 @@ package channel
 import (
 	"testing"
 
+	ratio_setting "github.com/QuantumNous/new-api/internal/catalog/configure_ratio"
 	"github.com/QuantumNous/new-api/internal/catalog/routestats"
 	"github.com/QuantumNous/new-api/internal/common"
 	"github.com/QuantumNous/new-api/internal/common/dbx"
@@ -137,17 +138,35 @@ func TestGetActiveRouteStatsPoolKeysWithoutMemoryCache(t *testing.T) {
 		"the live pool must keep its share history")
 }
 
-// TestUpdateRouteUnitConfigInvalidatesSelectionIndex is the regression gate for
-// the route-unit admin write. Selection reads alias2routes, which only
-// InitChannelCache rebuilds, so an update that skipped invalidation returned 200
-// while a disabled route kept serving until the next sync tick.
-func TestUpdateRouteUnitConfigInvalidatesSelectionIndex(t *testing.T) {
+// TestSaveAliasRouteConfigInvalidatesSelectionIndex is the regression gate for
+// the alias route editor, the admin write that owns route weights and member
+// enablement. Selection reads alias2routes, which only InitChannelCache
+// rebuilds, so a save that skipped invalidation would return 200 while traffic
+// kept following the old weights — and a member disabled in the editor would
+// keep serving until the next sync tick.
+func TestSaveAliasRouteConfigInvalidatesSelectionIndex(t *testing.T) {
 	db := withRetiredColumnDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{}, &ModelAliasRoutePricing{},
+		&ChannelModelDisabled{}, &ModelAliasDispatchPolicy{}, &ModelAliasContextRoute{},
+		&GatewayConfigRevision{}, &GatewayConfigOutbox{},
+	))
+	require.NoError(t, InitializeGatewayConfigRevision())
+
+	// The editor validates visible groups against the live ratio map.
+	prevGroupRatios := ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(prevGroupRatios))
+	})
 
 	prevMemoryCache := common.MemoryCacheEnabled
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
+	prevAliasPricings := aliasRoutePricingByID
 	common.MemoryCacheEnabled = true
 	t.Cleanup(func() {
 		common.MemoryCacheEnabled = prevMemoryCache
@@ -155,6 +174,9 @@ func TestUpdateRouteUnitConfigInvalidatesSelectionIndex(t *testing.T) {
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
+		aliasRoutePricingByID = prevAliasPricings
 		channelSyncLock.Unlock()
 	})
 
@@ -162,25 +184,30 @@ func TestUpdateRouteUnitConfigInvalidatesSelectionIndex(t *testing.T) {
 		Id: 7501, Type: 1, Name: "route-unit-cache", Key: "sk-c", Models: "gpt-4",
 		Group: "default", Status: common.ChannelStatusEnabled,
 	}).Error)
-	// InitChannelCache keys its group map off the abilities table, so a channel
-	// with no ability row is invisible to the rebuild.
-	require.NoError(t, db.Create(&Ability{
-		Group: "default", Model: "gpt-4", ChannelId: 7501, Enabled: true,
-	}).Error)
-	require.NoError(t, db.Create(&ChannelModelRoute{
-		Id: 11, PublicModelAlias: "gpt-4", ChannelId: 7501,
-		KeyIndex: 0, UpstreamModel: "gpt-4", StaticWeight: 100, Enabled: true,
-	}).Error)
 
-	InitChannelCache()
+	save := func(weight int, enabled bool) {
+		t.Helper()
+		require.NoError(t, SaveAliasRouteConfig(AliasRouteConfigInput{
+			Alias:         "gpt-4",
+			VisibleGroups: []string{"default"},
+			Layers: []AliasRouteLayerInput{{
+				Kind: "all", Enabled: true,
+				Members: []AliasRouteMemberInput{{
+					ChannelId: 7501, KeyIndex: 0, UpstreamModel: "gpt-4",
+					Weight: &weight, Enabled: enabled,
+				}},
+			}},
+		}))
+	}
+
+	save(100, true)
 	channelSyncLock.RLock()
 	initial := getCandidatesFromCache("default", "gpt-4")
 	channelSyncLock.RUnlock()
-	require.Len(t, initial, 1, "the seeded route must be visible to selection")
+	require.Len(t, initial, 1, "the saved member must be visible to selection")
 	require.Equal(t, 100, initial[0].staticWeight)
 
-	newWeight := 250
-	require.NoError(t, UpdateRouteUnitConfig(11, &newWeight, nil))
+	save(250, true)
 	channelSyncLock.RLock()
 	reweighted := getCandidatesFromCache("default", "gpt-4")
 	channelSyncLock.RUnlock()
@@ -188,11 +215,10 @@ func TestUpdateRouteUnitConfigInvalidatesSelectionIndex(t *testing.T) {
 	assert.Equal(t, 250, reweighted[0].staticWeight,
 		"a weight change must reach the in-memory index without waiting for a sync tick")
 
-	disabled := false
-	require.NoError(t, UpdateRouteUnitConfig(11, nil, &disabled))
+	save(250, false)
 	channelSyncLock.RLock()
 	afterDisable := getCandidatesFromCache("default", "gpt-4")
 	channelSyncLock.RUnlock()
 	assert.Empty(t, afterDisable,
-		"a disabled route unit must disappear from selection immediately")
+		"a disabled member must disappear from selection immediately")
 }

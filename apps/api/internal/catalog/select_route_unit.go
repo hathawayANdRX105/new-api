@@ -16,7 +16,10 @@ import (
 )
 
 type SelectedRoute struct {
-	RouteId       int // channel_model_routes.id
+	RouteId       int // model_alias_route_members.id
+	LayerId       int
+	MemberId      int
+	PricingId     int
 	Group         string
 	Alias         string   // public model alias (== requested model name)
 	Channel       *Channel // full channel object
@@ -31,12 +34,14 @@ type SelectedRoute struct {
 // Both memory-cache and DB paths produce the same slice of these.
 type routeCandidate struct {
 	routeId       int
+	layerId       int
+	memberId      int
+	pricingId     int
 	channelId     int
 	keyIndex      int
 	upstreamModel string
 	staticWeight  int
-	// priority is the serving channel's scheduling tier at snapshot-build
-	// time; the selector tiers on it (see selector_priority.go).
+	// priority is the effective scheduling tier after route-member override.
 	priority int64
 }
 
@@ -100,32 +105,71 @@ func getCachedContextRoutes(alias string) []ModelAliasContextRoute {
 	return contextRoutesByAlias[alias]
 }
 
-// buildGroupAliasRoutesFromDB loads enabled route units from channel_model_routes
-// table and constructs the alias->[]routeCandidate index. Candidate priorities
-// come from channelsIDM, which InitChannelCache assigns just before this call
-// under the same write lock — priority edits reach selection on the next
-// channel-cache rebuild.
+// buildGroupAliasRoutesFromDB publishes a compatibility index from the new
+// alias-owned members. The layered selector uses the layer/member caches
+// directly; affinity/probe helpers can still inspect every candidate by alias.
 // Caller MUST hold channelSyncLock (write).
 func buildGroupAliasRoutesFromDB() {
 	alias2routes = make(map[string][]routeCandidate)
-	var routes []ChannelModelRoute
-	if err := dbx.DB.Where("enabled = ?", true).Find(&routes).Error; err != nil {
-		common.SysError("failed to load channel_model_routes: " + err.Error())
-		return
+	var overrides []ChannelModelRouting
+	if err := dbx.DB.Find(&overrides).Error; err != nil {
+		common.SysError("failed to load channel model routing overrides: " + err.Error())
 	}
-	modelOverrides := modelPriorityOverridesFromDB()
-	for _, r := range routes {
-		alias2routes[r.PublicModelAlias] = append(
-			alias2routes[r.PublicModelAlias],
-			routeCandidate{
-				routeId:       r.Id,
-				channelId:     r.ChannelId,
-				keyIndex:      r.KeyIndex,
-				upstreamModel: r.UpstreamModel,
-				staticWeight:  r.StaticWeight,
-				priority:      resolveRoutePriority(r.ChannelId, r.PublicModelAlias, r.UpstreamModel, channelPriorityFromSnapshot(r.ChannelId), modelOverrides),
-			},
-		)
+	priorityOverrides := make(map[modelPriorityKey]int64)
+	weightOverrides := make(map[modelPriorityKey]int)
+	for _, override := range overrides {
+		key := modelPriorityKey{channelId: override.ChannelId, model: override.Model}
+		if override.Priority != nil {
+			priorityOverrides[key] = *override.Priority
+		}
+		if override.Weight != nil {
+			weightOverrides[key] = *override.Weight
+		}
+	}
+	for alias, layers := range aliasLayersByAlias {
+		for _, layer := range layers {
+			if !layer.Enabled {
+				continue
+			}
+			for _, member := range aliasMembersByLayer[layer.Id] {
+				if !member.Enabled {
+					continue
+				}
+				channel := channelsIDM[member.ChannelId]
+				if channel == nil {
+					continue
+				}
+				priority := channel.GetPriority()
+				weight := channelpkgDefaultWeight(channel)
+				aliasKey := modelPriorityKey{channelId: member.ChannelId, model: alias}
+				upstreamKey := modelPriorityKey{channelId: member.ChannelId, model: member.UpstreamModel}
+				if value, ok := priorityOverrides[aliasKey]; ok {
+					priority = value
+				} else if value, ok := priorityOverrides[upstreamKey]; ok {
+					priority = value
+				}
+				if value, ok := weightOverrides[aliasKey]; ok {
+					weight = value
+				} else if value, ok := weightOverrides[upstreamKey]; ok {
+					weight = value
+				}
+				if member.Priority != nil {
+					priority = *member.Priority
+				}
+				if member.Weight != nil {
+					weight = *member.Weight
+				}
+				pricingID := 0
+				if member.PricingId != nil {
+					pricingID = *member.PricingId
+				}
+				alias2routes[alias] = append(alias2routes[alias], routeCandidate{
+					routeId: member.Id, layerId: layer.Id, memberId: member.Id, pricingId: pricingID,
+					channelId: member.ChannelId, keyIndex: member.KeyIndex,
+					upstreamModel: member.UpstreamModel, staticWeight: weight, priority: priority,
+				})
+			}
+		}
 	}
 }
 
@@ -246,28 +290,85 @@ func getCandidatesFromCache(group, alias string) []routeCandidate {
 	return filterCandidatesByGroup(alias2routes[alias], group, alias)
 }
 
-// getCandidatesFromDB returns candidates for the given alias from the database,
-// restricted to the channels this group may use.
+// getCandidatesFromDB returns candidates for the given alias from the new
+// alias-owned layers/members, restricted to the channels this group may use.
 func getCandidatesFromDB(group, alias string) []routeCandidate {
-	var routes []ChannelModelRoute
-	if err := dbx.DB.Where("public_model_alias = ? AND enabled = ?", alias, true).Find(&routes).Error; err != nil {
+	var layers []ModelAliasRouteLayer
+	if err := dbx.DB.Where("alias = ? AND enabled = ?", alias, true).Find(&layers).Error; err != nil {
 		return nil
 	}
-	channelIds := make([]int, 0, len(routes))
-	for _, r := range routes {
-		channelIds = append(channelIds, r.ChannelId)
+	layerIDs := make([]int, 0, len(layers))
+	for _, layer := range layers {
+		layerIDs = append(layerIDs, layer.Id)
 	}
-	priorities := channelPrioritiesFromDB(channelIds)
-	modelOverrides := modelPriorityOverridesFromDB()
-	candidates := make([]routeCandidate, 0, len(routes))
-	for _, r := range routes {
+	if len(layerIDs) == 0 {
+		return nil
+	}
+	var members []ModelAliasRouteMember
+	if err := dbx.DB.Where("layer_id IN ? AND enabled = ?", layerIDs, true).Find(&members).Error; err != nil {
+		return nil
+	}
+	channelIDs := make([]int, 0, len(members))
+	for _, member := range members {
+		channelIDs = append(channelIDs, member.ChannelId)
+	}
+	var channels []Channel
+	if err := dbx.DB.Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {
+		return nil
+	}
+	channelByID := make(map[int]Channel, len(channels))
+	for _, channel := range channels {
+		channelByID[channel.Id] = channel
+	}
+	var overrides []ChannelModelRouting
+	if err := dbx.DB.Where("channel_id IN ?", channelIDs).Find(&overrides).Error; err != nil {
+		return nil
+	}
+	priorityOverrides := make(map[modelPriorityKey]int64)
+	weightOverrides := make(map[modelPriorityKey]int)
+	for _, override := range overrides {
+		key := modelPriorityKey{channelId: override.ChannelId, model: override.Model}
+		if override.Priority != nil {
+			priorityOverrides[key] = *override.Priority
+		}
+		if override.Weight != nil {
+			weightOverrides[key] = *override.Weight
+		}
+	}
+	candidates := make([]routeCandidate, 0, len(members))
+	for _, member := range members {
+		channel, ok := channelByID[member.ChannelId]
+		if !ok {
+			continue
+		}
+		priority := channel.GetPriority()
+		weight := channelpkgDefaultWeight(&channel)
+		aliasKey := modelPriorityKey{channelId: member.ChannelId, model: alias}
+		upstreamKey := modelPriorityKey{channelId: member.ChannelId, model: member.UpstreamModel}
+		if value, ok := priorityOverrides[aliasKey]; ok {
+			priority = value
+		} else if value, ok := priorityOverrides[upstreamKey]; ok {
+			priority = value
+		}
+		if value, ok := weightOverrides[aliasKey]; ok {
+			weight = value
+		} else if value, ok := weightOverrides[upstreamKey]; ok {
+			weight = value
+		}
+		if member.Priority != nil {
+			priority = *member.Priority
+		}
+		if member.Weight != nil {
+			weight = *member.Weight
+		}
+		pricingID := 0
+		if member.PricingId != nil {
+			pricingID = *member.PricingId
+		}
 		candidates = append(candidates, routeCandidate{
-			routeId:       r.Id,
-			channelId:     r.ChannelId,
-			keyIndex:      r.KeyIndex,
-			upstreamModel: r.UpstreamModel,
-			staticWeight:  r.StaticWeight,
-			priority:      resolveRoutePriority(r.ChannelId, r.PublicModelAlias, r.UpstreamModel, priorities[r.ChannelId], modelOverrides),
+			routeId: member.Id, layerId: member.LayerId, memberId: member.Id, pricingId: pricingID,
+			channelId: member.ChannelId, keyIndex: member.KeyIndex,
+			upstreamModel: member.UpstreamModel, staticWeight: weight, priority: priority,
 		})
 	}
 	return filterCandidatesByGroup(candidates, group, alias)
@@ -585,18 +686,70 @@ func rewriteExcludeRoutesForAlias(excludeRoutes map[RouteKey]bool, alias string)
 	return rewritten
 }
 
-// selectRouteUnitWithPolicy is the recursive implementation of SelectRouteUnit.
-// visited tracks aliases already on the resolution path to prevent infinite
-// recursion via fallback aliases.
+// loadAliasRouteLayers returns the enabled layers for one alias in display order.
+func loadAliasRouteLayers(alias string) []ModelAliasRouteLayer {
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		all := cachedAliasLayers(alias)
+		layers := make([]ModelAliasRouteLayer, 0, len(all))
+		for _, layer := range all {
+			if layer.Enabled {
+				layers = append(layers, layer)
+			}
+		}
+		channelSyncLock.RUnlock()
+		return layers
+	}
+	var layers []ModelAliasRouteLayer
+	if err := dbx.DB.Where("alias = ? AND enabled = ?", alias, true).Order("sort_order ASC, id ASC").Find(&layers).Error; err != nil {
+		return nil
+	}
+	return layers
+}
+
+func aliasLayerMatches(layer ModelAliasRouteLayer, inputTokens int) bool {
+	if layer.Kind == "all" {
+		return true
+	}
+	if layer.Kind != "range" || inputTokens <= 0 {
+		return false
+	}
+	min := int64(0)
+	if layer.ContextMin != nil {
+		min = *layer.ContextMin
+	}
+	if int64(inputTokens) < min {
+		return false
+	}
+	if layer.ContextMax != nil && int64(inputTokens) >= *layer.ContextMax {
+		return false
+	}
+	return true
+}
+
+func candidatesForAliasLayer(candidates []routeCandidate, layerID int, requestPath, alias string, excludeRoutes map[RouteKey]bool) []routeCandidate {
+	filtered := make([]routeCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.layerId == layerID {
+			filtered = append(filtered, candidate)
+		}
+	}
+	if len(filtered) > 0 {
+		filtered = filterCandidatesByChannelStatusAndKey(filtered, requestPath, alias, excludeRoutes)
+	}
+	return filtered
+}
+
+// selectRouteUnitWithPolicy resolves an alias through its context layers. A
+// matching range is tried first, then the all-context fallback. Each layer uses
+// priority tiers plus weighted-random selection. Delegate aliases retain their
+// explicit fallback edge.
 func selectRouteUnitWithPolicy(group string, alias string, requestPath string, retry int, excludeRoutes map[RouteKey]bool, inputTokens int, rnd *rand.Rand, visited map[string]struct{}) (*SelectedRoute, error) {
 	if _, ok := visited[alias]; ok {
 		return nil, nil
 	}
 	visited[alias] = struct{}{}
 
-	// Load per-alias dispatch policy. Missing/unknown -> weighted_pool.
-	// Memory cache serves it from the snapshot built by InitChannelCache;
-	// cache-off mode queries the database per request as before.
 	var policy *ModelAliasDispatchPolicy
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
@@ -605,140 +758,12 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 	} else {
 		policy, _ = GetModelAliasDispatchPolicy(alias)
 	}
-	mode := "weighted_pool"
-	var fallbackAlias *string
-	if policy != nil {
-		if policy.Mode != "" {
-			mode = policy.Mode
+	if policy != nil && policy.Mode == "delegate" && policy.FallbackAlias != nil && *policy.FallbackAlias != "" {
+		if _, ok := visited[*policy.FallbackAlias]; !ok {
+			return selectRouteUnitWithPolicy(group, *policy.FallbackAlias, requestPath, retry, rewriteExcludeRoutesForAlias(excludeRoutes, *policy.FallbackAlias), inputTokens, rnd, visited)
 		}
-		fallbackAlias = policy.FallbackAlias
-	}
-	switch mode {
-	case "weighted_pool", "context_range", "delegate":
-	default:
-		mode = "weighted_pool"
 	}
 
-	// context_range: pick candidates by matching input-token intervals.
-	if mode == "context_range" {
-		var routes []ModelAliasContextRoute
-		var loadErr error
-		if common.MemoryCacheEnabled {
-			channelSyncLock.RLock()
-			routes = getCachedContextRoutes(alias)
-			channelSyncLock.RUnlock()
-		} else {
-			routes, loadErr = ListModelAliasContextRoutes(alias)
-			if loadErr != nil {
-				common.SysError("failed to load context routes for " + alias + ": " + loadErr.Error())
-			}
-		}
-
-		// Select enabled context routes whose interval contains inputTokens.
-		var matching []ModelAliasContextRoute
-		if loadErr == nil {
-			for _, r := range routes {
-				if !r.Enabled {
-					continue
-				}
-				if r.ContextMin <= inputTokens && (r.ContextMax == 0 || inputTokens <= r.ContextMax) {
-					matching = append(matching, r)
-				}
-			}
-		}
-
-		// Group eligibility: reuse allowedChannelsForGroupAlias; candidates must be
-		// nil when group or alias is empty (as in weighted_pool path).
-		// The cache-on branch reads group2model2channels, which is rebuilt and
-		// mutated under channelSyncLock — same read-lock contract as the
-		// weighted-pool path via filterCandidatesByGroup.
-		var candidates []routeCandidate
-		if group != "" && alias != "" {
-			var allowed map[int]struct{}
-			if common.MemoryCacheEnabled {
-				channelSyncLock.RLock()
-				allowed = allowedChannelsForGroupAlias(group, alias)
-				channelSyncLock.RUnlock()
-			} else {
-				allowed = allowedChannelsForGroupAlias(group, alias)
-			}
-			if len(allowed) > 0 {
-				memberIds := make([]int, 0, len(matching))
-				for _, cr := range matching {
-					if _, ok := allowed[cr.ChannelId]; !ok {
-						continue
-					}
-					memberIds = append(memberIds, cr.ChannelId)
-				}
-				priorities := channelPrioritiesFor(memberIds)
-				modelOverrides := modelPriorityOverridesFromDB()
-				for _, cr := range matching {
-					if _, ok := allowed[cr.ChannelId]; !ok {
-						continue
-					}
-					candidates = append(candidates, routeCandidate{
-						routeId:       cr.Id,
-						channelId:     cr.ChannelId,
-						keyIndex:      cr.KeyIndex,
-						upstreamModel: cr.UpstreamModel,
-						staticWeight:  cr.StaticWeight,
-						priority:      resolveRoutePriority(cr.ChannelId, alias, cr.UpstreamModel, priorities[cr.ChannelId], modelOverrides),
-					})
-				}
-			}
-		}
-
-		if len(candidates) > 0 {
-			candidates = filterCandidatesByChannelStatusAndKey(candidates, requestPath, alias, excludeRoutes)
-		}
-
-		if len(candidates) == 0 {
-			// Default interval (0,0) already considered among matching; only
-			// fall back when no such default exists.
-			hasDefault := false
-			if loadErr == nil {
-				for _, r := range routes {
-					if r.Enabled && r.ContextMin == 0 && r.ContextMax == 0 {
-						hasDefault = true
-						break
-					}
-				}
-			}
-			if !hasDefault && fallbackAlias != nil && *fallbackAlias != "" {
-				if _, ok := visited[*fallbackAlias]; !ok {
-					return selectRouteUnitWithPolicy(group, *fallbackAlias, requestPath, retry, rewriteExcludeRoutesForAlias(excludeRoutes, *fallbackAlias), inputTokens, rnd, visited)
-				}
-			}
-			return nil, nil
-		}
-
-		selected := selectByPriorityWeight(candidates, alias, retry, ChannelHealthNow(), rnd)
-		if selected != nil {
-			return resolveSelectedRouteUnit(group, alias, selected)
-		}
-		// Interval matched but every channel in it is cooling/down (or excluded
-		// by earlier retries): degrade to the fallback alias instead of hard-
-		// failing the model. The visited set still guards the recursion.
-		if fallbackAlias != nil && *fallbackAlias != "" {
-			if _, ok := visited[*fallbackAlias]; !ok {
-				return selectRouteUnitWithPolicy(group, *fallbackAlias, requestPath, retry, rewriteExcludeRoutesForAlias(excludeRoutes, *fallbackAlias), inputTokens, rnd, visited)
-			}
-		}
-		return nil, nil
-	}
-
-	// delegate: resolve via fallback alias, otherwise weighted_pool of this alias.
-	if mode == "delegate" {
-		if fallbackAlias != nil && *fallbackAlias != "" {
-			if _, ok := visited[*fallbackAlias]; !ok {
-				return selectRouteUnitWithPolicy(group, *fallbackAlias, requestPath, retry, rewriteExcludeRoutesForAlias(excludeRoutes, *fallbackAlias), inputTokens, rnd, visited)
-			}
-		}
-		mode = "weighted_pool"
-	}
-
-	// weighted_pool: current candidate loading/filtering/priority-weight selection
-	// exactly as before.
 	var candidates []routeCandidate
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
@@ -747,8 +772,11 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 	} else {
 		candidates = getCandidatesFromDB(group, alias)
 	}
-
-	// Normalize alias: try exact match first, then normalized model name
+	layers := loadAliasRouteLayers(alias)
+	// Normalize alias: try the exact name first, then the wildcard form the
+	// operator configured. Only the lookup moves to the normalized alias — the
+	// requested name stays the public identity, so health rows, exclusion keys
+	// and SelectedRoute.Alias keep keying on it (see MinCooldownRemainingForModel).
 	if len(candidates) == 0 {
 		normalizedAlias := ratio_setting.FormatMatchingModelName(alias)
 		if normalizedAlias != alias {
@@ -759,26 +787,54 @@ func selectRouteUnitWithPolicy(group string, alias string, requestPath string, r
 			} else {
 				candidates = getCandidatesFromDB(group, normalizedAlias)
 			}
+			layers = loadAliasRouteLayers(normalizedAlias)
+		}
+	}
+	if len(candidates) == 0 {
+		// Nothing under this alias can serve this group, so a configured
+		// fallback still takes the request instead of failing the model.
+		if policy != nil && policy.FallbackAlias != nil && *policy.FallbackAlias != "" {
+			if _, ok := visited[*policy.FallbackAlias]; !ok {
+				return selectRouteUnitWithPolicy(group, *policy.FallbackAlias, requestPath, retry, rewriteExcludeRoutesForAlias(excludeRoutes, *policy.FallbackAlias), inputTokens, rnd, visited)
+			}
+		}
+		return nil, nil
+	}
+
+	var specificLayerID, allLayerID int
+	for _, layer := range layers {
+		if layer.Kind == "all" {
+			allLayerID = layer.Id
+			continue
+		}
+		if specificLayerID == 0 && aliasLayerMatches(layer, inputTokens) {
+			specificLayerID = layer.Id
+		}
+	}
+	layerOrder := make([]int, 0, 2)
+	if specificLayerID != 0 {
+		layerOrder = append(layerOrder, specificLayerID)
+	}
+	if allLayerID != 0 && allLayerID != specificLayerID {
+		layerOrder = append(layerOrder, allLayerID)
+	}
+	for _, layerID := range layerOrder {
+		layerCandidates := candidatesForAliasLayer(candidates, layerID, requestPath, alias, excludeRoutes)
+		if len(layerCandidates) == 0 {
+			continue
+		}
+		selected := selectByPriorityWeight(layerCandidates, alias, retry, ChannelHealthNow(), rnd)
+		if selected != nil {
+			return resolveSelectedRouteUnit(group, alias, selected)
 		}
 	}
 
-	if len(candidates) == 0 {
-		return nil, nil
+	if policy != nil && policy.FallbackAlias != nil && *policy.FallbackAlias != "" {
+		if _, ok := visited[*policy.FallbackAlias]; !ok {
+			return selectRouteUnitWithPolicy(group, *policy.FallbackAlias, requestPath, retry, rewriteExcludeRoutesForAlias(excludeRoutes, *policy.FallbackAlias), inputTokens, rnd, visited)
+		}
 	}
-
-	// Filter by channel status, key availability, excludeRoutes, and path
-	candidates = filterCandidatesByChannelStatusAndKey(candidates, requestPath, alias, excludeRoutes)
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	// Priority tier + weighted draw: retry descends the priority tiers.
-	selected := selectByPriorityWeight(candidates, alias, retry, ChannelHealthNow(), rnd)
-	if selected == nil {
-		return nil, nil
-	}
-
-	return resolveSelectedRouteUnit(group, alias, selected)
+	return nil, nil
 }
 
 // resolveSelectedRouteUnit resolves the final SelectedRoute from a selector
@@ -816,6 +872,9 @@ func resolveSelectedRouteUnit(group, alias string, selected *routeCandidate) (*S
 
 	return &SelectedRoute{
 		RouteId:       selected.routeId,
+		LayerId:       selected.layerId,
+		MemberId:      selected.memberId,
+		PricingId:     selected.pricingId,
 		Group:         group,
 		Alias:         alias,
 		Channel:       channel,
@@ -943,20 +1002,36 @@ func selectedRouteFromChannel(channel *Channel, alias string, group string) (*Se
 	// model, which is a different route unit entirely.
 	upstreamModel := alias
 	routeId := 0
+	layerId := 0
+	memberId := 0
+	pricingId := 0
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
 		for _, rc := range alias2routes[alias] {
 			if rc.channelId == channel.Id && rc.keyIndex == keyIndex {
 				upstreamModel, routeId = rc.upstreamModel, rc.routeId
+				layerId, memberId, pricingId = rc.layerId, rc.memberId, rc.pricingId
 				break
 			}
 		}
 		channelSyncLock.RUnlock()
 	} else {
-		var row ChannelModelRoute
-		if err := dbx.DB.Where("public_model_alias = ? AND channel_id = ? AND key_index = ? AND enabled = ?",
-			alias, channel.Id, keyIndex, true).First(&row).Error; err == nil {
-			upstreamModel, routeId = row.UpstreamModel, row.Id
+		var layers []ModelAliasRouteLayer
+		if err := dbx.DB.Where("alias = ? AND enabled = ?", alias, true).Find(&layers).Error; err == nil {
+			layerIDs := make([]int, 0, len(layers))
+			for _, layer := range layers {
+				layerIDs = append(layerIDs, layer.Id)
+			}
+			var members []ModelAliasRouteMember
+			if len(layerIDs) > 0 {
+				if err := dbx.DB.Where("layer_id IN ? AND channel_id = ? AND key_index = ? AND enabled = ?", layerIDs, channel.Id, keyIndex, true).Find(&members).Error; err == nil && len(members) > 0 {
+					member := members[0]
+					upstreamModel, routeId, layerId, memberId = member.UpstreamModel, member.Id, member.LayerId, member.Id
+					if member.PricingId != nil {
+						pricingId = *member.PricingId
+					}
+				}
+			}
 		}
 	}
 
@@ -971,6 +1046,9 @@ func selectedRouteFromChannel(channel *Channel, alias string, group string) (*Se
 
 	return &SelectedRoute{
 		RouteId:       routeId,
+		LayerId:       layerId,
+		MemberId:      memberId,
+		PricingId:     pricingId,
 		Group:         group,
 		Alias:         alias,
 		Channel:       channel,

@@ -224,6 +224,17 @@ body[data-app-background='true'] [data-slot='app-background'] [data-app-backgrou
     scrollbar-gutter: stable;
   }
 
+  /* iOS zooms focused inputs below 16px; keep the JSON editor at 16px on phones. */
+  @media (max-width: 640px) {
+    .json-code-editor-textarea,
+    .json-code-editor-highlight,
+    .json-code-editor-lines {
+      font-size: 16px !important;
+      line-height: 24px !important;
+    }
+  }
+
+
   .json-code-editor-textarea::placeholder {
     color: var(--muted-foreground);
     opacity: 1;

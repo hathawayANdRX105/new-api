@@ -116,6 +116,7 @@ type RelayInfo struct {
 	RealtimeChargedQuota  int
 	RelayMode             int
 	OriginModelName       string
+	RoutePricingId        int // model_alias_route_pricing.id; 0 means inherit alias pricing
 	RequestURLPath        string
 	RequestHeaders        map[string]string
 	ShouldIncludeUsage    bool

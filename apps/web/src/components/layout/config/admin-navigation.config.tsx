@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  Box,
   CreditCard,
+  Layers,
   Network,
   Radio,
   ScanSearch,
@@ -48,6 +48,22 @@ export type AdminNavigationItem = {
 }
 
 export const ADMIN_NAVIGATION: readonly AdminNavigationItem[] = [
+  // 分组（原计费设置内的 Group Pricing）提升为管理组首入口。
+  {
+    id: 'group-pricing',
+    labelKey: 'admin.groups',
+    to: '/admin/system-settings/billing/group-pricing',
+    icon: Layers,
+    requiredCapability: { resource: 'system', action: 'settings' },
+  },
+  // 路由页从「模型配置」拆出，作为「管理」组入口；页面仍由 models 域渲染。
+  {
+    id: 'routing',
+    labelKey: 'admin.routing',
+    to: '/admin/system-settings/models/routing',
+    icon: Network,
+    requiredCapability: { resource: 'system', action: 'settings' },
+  },
   { id: 'channels', labelKey: 'admin.channels', to: '/admin/channels', icon: Radio },
   // 上游价格与上游账号合为一个页面（价格对比 / 手工价格 / 上游账号三个页签），
   // 侧边栏只保留一个入口。
@@ -56,15 +72,6 @@ export const ADMIN_NAVIGATION: readonly AdminNavigationItem[] = [
     labelKey: 'admin.upstream',
     to: '/admin/upstream-prices',
     icon: Tags,
-    requiredCapability: { resource: 'system', action: 'settings' },
-  },
-  { id: 'models', labelKey: 'admin.models', to: '/admin/models/$section', params: { section: 'metadata' }, icon: Box },
-  // 路由页从「模型配置」拆出，作为「管理」组入口；页面仍由 models 域渲染。
-  {
-    id: 'routing',
-    labelKey: 'admin.routing',
-    to: '/admin/system-settings/models/routing',
-    icon: Network,
     requiredCapability: { resource: 'system', action: 'settings' },
   },
   { id: 'users', labelKey: 'admin.users', to: '/admin/users', icon: Users },

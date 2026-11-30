@@ -28,6 +28,8 @@ func withUnitHealthDB(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(
 		&ChannelModelHealth{},
 		&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelRouting{},
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{}, &ModelAliasRoutePricing{},
+		&ChannelModelDisabled{},
 		&GatewayConfigRevision{}, &GatewayConfigOutbox{},
 	))
 	dbx.DB = db

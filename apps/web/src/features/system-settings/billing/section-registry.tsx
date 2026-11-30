@@ -45,4 +45,7 @@ export const getBillingSectionNavItems = (t: TFunction) =>
   BILLING_SECTION_NAV.map((section) => ({
     title: t(section.titleKey),
     url: `/system-settings/billing/${section.id}`,
-  })).filter((item) => !item.url.endsWith('/qqbot'))
+  })).filter(
+    (item) =>
+      !item.url.endsWith('/qqbot') && !item.url.endsWith('/group-pricing')
+  )

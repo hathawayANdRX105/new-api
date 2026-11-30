@@ -512,6 +512,9 @@ func batchDeleteWithTx(tx *gorm.DB, ids []int) (int64, error) {
 		if err := deleteAbilitiesByChannelIDsWithTx(tx, chunk); err != nil {
 			return 0, err
 		}
+		if err := deleteAliasRouteMembersByChannelIDsWithTx(tx, chunk); err != nil {
+			return 0, err
+		}
 		if err := deleteUnitHealthByChannelIDsWithTx(tx, chunk); err != nil {
 			return 0, err
 		}
@@ -641,6 +644,11 @@ func (channel *Channel) updateWithTx(tx *gorm.DB) error {
 	if err := deleteUnitHealthOutsideKeyRangeWithTx(tx, channel.Id, channel.ChannelInfo.MultiKeySize); err != nil {
 		return err
 	}
+	if channel.ChannelInfo.IsMultiKey {
+		if err := deleteAliasRouteMembersOutsideKeyRangeWithTx(tx, channel.Id, channel.ChannelInfo.MultiKeySize); err != nil {
+			return err
+		}
+	}
 	if err := tx.First(channel, "id = ?", channel.Id).Error; err != nil {
 		return err
 	}
@@ -691,6 +699,9 @@ func (channel *Channel) deleteWithTx(tx *gorm.DB) error {
 		return err
 	}
 	if err := deleteAbilitiesWithTx(tx, channel.Id); err != nil {
+		return err
+	}
+	if err := deleteAliasRouteMembersByChannelIDsWithTx(tx, []int{channel.Id}); err != nil {
 		return err
 	}
 	// Override rows would otherwise outlive their channel forever: the admin

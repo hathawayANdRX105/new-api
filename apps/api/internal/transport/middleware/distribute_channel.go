@@ -533,14 +533,14 @@ func SetupContextForSelectedChannel(c contract.Context, route *catalog.SelectedR
 	}
 	common.SetCtxKey(c, constant.ContextKeyChannelAutoBan, channel.GetAutoBan())
 	modelMapping := strings.TrimSpace(channel.GetModelMapping())
-	// Context-range route rows may pin a different upstream model per interval.
-	// The relay only reads channel.model_mapping, so translate the selected
-	// route's upstream into a per-request mapping unless the channel already
-	// maps this alias explicitly (operator intent wins; "{}" counts as unmapped).
+	// Alias route members are the source of truth for the upstream model. The
+	// relay only reads channel.model_mapping, so a selected route that renames
+	// the model replaces the channel mapping for this request; the channel
+	// mapping remains the fallback when the route carries no upstream rename.
 	if modelMapping == "{}" {
 		modelMapping = ""
 	}
-	if route.UpstreamModel != "" && route.UpstreamModel != modelName && modelMapping == "" {
+	if route.UpstreamModel != "" && route.UpstreamModel != modelName {
 		mapped, _ := common.Marshal(map[string]string{modelName: route.UpstreamModel})
 		modelMapping = string(mapped)
 	}
@@ -556,6 +556,7 @@ func SetupContextForSelectedChannel(c contract.Context, route *catalog.SelectedR
 	common.SetCtxKey(c, constant.ContextKeyChannelKey, route.Key)
 	common.SetCtxKey(c, constant.ContextKeyRouteStatsHandle, route.StatsHandle)
 	common.SetCtxKey(c, constant.ContextKeySelectedRoute, route)
+	common.SetCtxKey(c, constant.ContextKeyRoutePricingId, route.PricingId)
 	common.SetCtxKey(c, constant.ContextKeyChannelBaseUrl, channel.GetBaseURL())
 	common.SetCtxKey(c, constant.ContextKeyUserSystemPromptOverridden, false)
 	switch channel.Type {

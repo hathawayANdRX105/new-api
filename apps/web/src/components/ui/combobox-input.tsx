@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, ChevronsUpDown } from 'lucide-react'
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
@@ -26,8 +27,12 @@ import { cn } from '@/lib/utils'
 export type ComboboxInputOption = {
   value: string
   label: string
+  description?: string
   icon?: React.ReactNode
 }
+
+const ITEM_HEIGHT = 44
+const LIST_MAX_HEIGHT = 224
 
 interface ComboboxInputProps {
   options: ComboboxInputOption[]
@@ -56,10 +61,57 @@ export function ComboboxInput({
   const [open, setOpen] = React.useState(false)
   const [searchValue, setSearchValue] = React.useState('')
   const [highlightedIndex, setHighlightedIndex] = React.useState(-1)
+  const [scrollTop, setScrollTop] = React.useState(0)
+  const [dropdownStyle, setDropdownStyle] = React.useState<React.CSSProperties>()
+  const [listMaxHeight, setListMaxHeight] = React.useState(LIST_MAX_HEIGHT)
   const containerRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
-  const listRef = React.useRef<HTMLUListElement>(null)
+  const listRef = React.useRef<HTMLDivElement>(null)
   const pointerFocusRef = React.useRef(false)
+
+  // The dropdown is portalled so it is not clipped by an ancestor scroll
+  // container (the alias dialog scrolls); anchor it to the input and follow
+  // the anchor every frame so inner-container scrolling cannot leave it behind.
+  React.useLayoutEffect(() => {
+    if (!open) return
+    setScrollTop(0)
+    let frame = 0
+    let lastKey = ''
+    const place = () => {
+      const rect = inputRef.current?.getBoundingClientRect()
+      if (!rect) return
+      if (rect.bottom < 8 || rect.top > window.innerHeight - 8) {
+        setOpen(false)
+        return
+      }
+      const width = Math.min(Math.max(rect.width, 320), window.innerWidth - 16)
+      const spaceBelow = window.innerHeight - rect.bottom - 8
+      const spaceAbove = rect.top - 8
+      const placeBelow = spaceBelow >= Math.min(LIST_MAX_HEIGHT, spaceAbove)
+      const maxListHeight = Math.max(
+        96,
+        Math.min(LIST_MAX_HEIGHT, placeBelow ? spaceBelow : spaceAbove)
+      )
+      const next: React.CSSProperties = {
+        position: 'fixed',
+        left: Math.min(rect.left, window.innerWidth - width - 8),
+        width,
+        ...(placeBelow
+          ? { top: rect.bottom + 4 }
+          : { bottom: window.innerHeight - rect.top + 4 }),
+      }
+      const key = `${next.top}|${next.bottom}|${next.left}|${next.width}|${maxListHeight}`
+      if (key !== lastKey) {
+        lastKey = key
+        setDropdownStyle(next)
+        setListMaxHeight(maxListHeight)
+      }
+      frame = requestAnimationFrame(place)
+    }
+    place()
+    return () => cancelAnimationFrame(frame)
+  }, [open])
+
   const selectedOption = React.useMemo(
     () => options.find((option) => option.value === value),
     [options, value]
@@ -76,9 +128,11 @@ export function ComboboxInput({
     )
   }, [options, searchValue])
 
-  // Reset highlight when filtered options change
+  // Reset highlight and scroll when filtered options change
   React.useEffect(() => {
     setHighlightedIndex(-1)
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
   }, [filteredOptions])
 
   // Handle click outside to close
@@ -86,9 +140,11 @@ export function ComboboxInput({
     if (!open) return
 
     const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node
       if (
         containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
+        !containerRef.current.contains(target) &&
+        !listRef.current?.contains(target)
       ) {
         setOpen(false)
         setSearchValue('')
@@ -147,12 +203,25 @@ export function ComboboxInput({
     }
   }
 
-  // Scroll highlighted item into view
+  // Scroll the highlighted item into view (virtual list: compute offsets)
   React.useEffect(() => {
-    if (highlightedIndex < 0 || !listRef.current) return
-    const item = listRef.current.children[highlightedIndex] as HTMLElement
-    item?.scrollIntoView({ block: 'nearest' })
+    const list = listRef.current
+    if (highlightedIndex < 0 || !list) return
+    const itemTop = highlightedIndex * ITEM_HEIGHT
+    const itemBottom = itemTop + ITEM_HEIGHT
+    if (itemTop < list.scrollTop) list.scrollTop = itemTop
+    else if (itemBottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = itemBottom - list.clientHeight
+    }
   }, [highlightedIndex])
+
+  const overscan = 3
+  const startIndex = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - overscan)
+  const endIndex = Math.min(
+    filteredOptions.length,
+    Math.ceil((scrollTop + LIST_MAX_HEIGHT) / ITEM_HEIGHT) + overscan
+  )
+  const visibleOptions = filteredOptions.slice(startIndex, endIndex)
 
   const showDropdown =
     open &&
@@ -197,45 +266,70 @@ export function ComboboxInput({
       />
       <ChevronsUpDown className='pointer-events-none absolute top-1/2 right-3 size-4 shrink-0 -translate-y-1/2 opacity-50' />
 
-      {showDropdown && (
-        <div
-          data-slot='combobox-content'
-          className='bg-[var(--float-surface)] text-popover-foreground absolute top-full z-100 mt-1 w-full rounded-md border shadow-md'
-        >
+      {showDropdown &&
+        createPortal(
+          <div
+            ref={listRef}
+            data-slot='combobox-content'
+            style={dropdownStyle}
+            className='bg-[var(--float-surface)] text-popover-foreground z-100 rounded-md border shadow-md'
+          >
           {filteredOptions.length > 0 ? (
             <ul
-              ref={listRef}
               role='listbox'
-              className='max-h-[200px] overflow-y-auto p-1'
+              ref={listRef}
+              onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+              style={{ maxHeight: listMaxHeight }}
+              className='overflow-y-auto p-1'
             >
-              {filteredOptions.map((option, index) => (
-                <li
-                  key={option.value}
-                  role='option'
-                  aria-selected={value === option.value}
-                  data-highlighted={index === highlightedIndex}
-                  className={cn(
-                    'relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none',
-                    index === highlightedIndex &&
-                      'bg-accent text-accent-foreground',
-                    value === option.value && 'font-medium'
-                  )}
-                  onMouseEnter={() => setHighlightedIndex(index)}
-                  onMouseDown={(e) => {
-                    e.preventDefault() // Prevent blur
-                    handleSelect(option.value)
-                  }}
-                >
-                  <Check
+              {startIndex > 0 && (
+                <li aria-hidden style={{ height: startIndex * ITEM_HEIGHT }} />
+              )}
+              {visibleOptions.map((option, index) => {
+                const optionIndex = startIndex + index
+                return (
+                  <li
+                    key={option.value}
+                    role='option'
+                    aria-selected={value === option.value}
+                    data-highlighted={optionIndex === highlightedIndex}
+                    style={{ height: ITEM_HEIGHT }}
                     className={cn(
-                      'size-4 shrink-0',
-                      value === option.value ? 'opacity-100' : 'opacity-0'
+                      'relative flex cursor-pointer items-center gap-2 rounded-sm px-2 select-none',
+                      optionIndex === highlightedIndex &&
+                        'bg-accent text-accent-foreground',
+                      value === option.value && 'font-medium'
                     )}
-                  />
-                  {option.icon && <span>{option.icon}</span>}
-                  <span className='truncate'>{option.label}</span>
-                </li>
-              ))}
+                    onMouseEnter={() => setHighlightedIndex(optionIndex)}
+                    onMouseDown={(e) => {
+                      e.preventDefault() // Prevent blur
+                      handleSelect(option.value)
+                    }}
+                  >
+                    <Check
+                      className={cn(
+                        'size-4 shrink-0',
+                        value === option.value ? 'opacity-100' : 'opacity-0'
+                      )}
+                    />
+                    {option.icon && <span>{option.icon}</span>}
+                    <span className='flex min-w-0 flex-col'>
+                      <span className='truncate text-sm leading-5'>{option.label}</span>
+                      {option.description && (
+                        <span className='text-muted-foreground truncate text-xs leading-4'>
+                          {option.description}
+                        </span>
+                      )}
+                    </span>
+                  </li>
+                )
+              })}
+              {endIndex < filteredOptions.length && (
+                <li
+                  aria-hidden
+                  style={{ height: (filteredOptions.length - endIndex) * ITEM_HEIGHT }}
+                />
+              )}
             </ul>
           ) : (
             <div className='px-2 py-6 text-center text-sm'>
@@ -249,8 +343,9 @@ export function ComboboxInput({
               )}
             </div>
           )}
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

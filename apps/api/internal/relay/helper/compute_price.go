@@ -4,6 +4,7 @@ import (
 	"fmt"
 	billing "github.com/QuantumNous/new-api/internal/billing"
 	"github.com/QuantumNous/new-api/internal/billing/price_expression"
+	catalogpkg "github.com/QuantumNous/new-api/internal/catalog"
 	ratio_setting "github.com/QuantumNous/new-api/internal/catalog/configure_ratio"
 	"github.com/QuantumNous/new-api/internal/common"
 	"github.com/QuantumNous/new-api/internal/identity"
@@ -68,6 +69,11 @@ func HandleGroupRatio(ctx contract.Context, relayInfo *relaycommon.RelayInfo) ho
 }
 
 func ModelPriceHelper(c contract.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
+	if info.RoutePricingId > 0 {
+		if pricing, ok := catalogpkg.GetAliasRoutePricing(info.RoutePricingId); ok {
+			return modelPriceHelperWithRoutePricing(c, info, promptTokens, meta, pricing)
+		}
+	}
 	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
 
 	groupRatioInfo := HandleGroupRatio(c, info)
@@ -101,6 +107,15 @@ func ModelPriceHelper(c contract.Context, info *relaycommon.RelayInfo, promptTok
 		var matchName string
 		modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
 		if !success {
+			// A route-only alias has no alias-level price: every routable member
+			// carries its own contract, and selection (which sets
+			// RoutePricingId) happens after this call. Defer the pre-consume to
+			// the reprice pass instead of failing before a route is known.
+			if catalogpkg.AliasHasCompleteRoutePricing(info.OriginModelName) {
+				priceData := hosttypes.PriceData{GroupRatioInfo: groupRatioInfo}
+				info.PriceData = priceData
+				return priceData, nil
+			}
 			acceptUnsetRatio := false
 			if info.UserSetting.AcceptUnsetRatioModel {
 				acceptUnsetRatio = true
@@ -184,6 +199,109 @@ func ModelPriceHelper(c contract.Context, info *relaycommon.RelayInfo, promptTok
 	return priceData, nil
 }
 
+// modelPriceHelperWithRoutePricing resolves a complete route-member contract.
+// It deliberately does not merge with alias pricing; only group ratio and
+// request-specific billing ratios are applied afterwards.
+func modelPriceHelperWithRoutePricing(c contract.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, pricing *catalogpkg.ModelAliasRoutePricing) (hosttypes.PriceData, error) {
+	groupRatioInfo := HandleGroupRatio(c, info)
+	mode := pricing.Mode
+	if mode == "" {
+		mode = "per-token"
+	}
+	if billing.IsTieredBillingMode(mode) {
+		expr := pricing.BillingExpr
+		switch mode {
+		case billing.BillingModeContextTier:
+			var err error
+			expr, err = billing.ContextTiersToExpr(pricing.BillingContextTier)
+			if err != nil {
+				return hosttypes.PriceData{}, err
+			}
+		case billing.BillingModeContextTierPerCall:
+			var err error
+			expr, err = billing.ContextTiersToExpr(pricing.BillingContextTierPerCall)
+			if err != nil {
+				return hosttypes.PriceData{}, err
+			}
+		}
+		if strings.TrimSpace(expr) != "" {
+			return modelPriceHelperTieredWithContract(c, info, promptTokens, meta, groupRatioInfo, mode, expr)
+		}
+	}
+
+	usePrice := mode == "per-request"
+	modelPrice := pricing.ModelPrice
+	modelRatio := pricing.ModelRatio
+	completionRatio := pricing.CompletionRatio
+	cacheRatio := 0.0
+	if pricing.CacheRatio != nil {
+		cacheRatio = *pricing.CacheRatio
+	}
+	cacheCreationRatio := 0.0
+	if pricing.CreateCacheRatio != nil {
+		cacheCreationRatio = *pricing.CreateCacheRatio
+	}
+	imageRatio := 0.0
+	if pricing.ImageRatio != nil {
+		imageRatio = *pricing.ImageRatio
+	}
+	audioRatio := 0.0
+	if pricing.AudioRatio != nil {
+		audioRatio = *pricing.AudioRatio
+	}
+	audioCompletionRatio := 0.0
+	if pricing.AudioCompletionRatio != nil {
+		audioCompletionRatio = *pricing.AudioCompletionRatio
+	}
+
+	preConsumedQuota := 0
+	freeModel := false
+	if !usePrice {
+		preConsumedTokens := common.Max(promptTokens, common.PreConsumedQuota)
+		if meta.MaxTokens != 0 {
+			preConsumedTokens += meta.MaxTokens
+		}
+		quota, err := common.QuotaFromFloatStrict(float64(preConsumedTokens) * modelRatio * groupRatioInfo.GroupRatio)
+		if err != nil {
+			return hosttypes.PriceData{}, err
+		}
+		preConsumedQuota = quota
+	} else if meta.ImagePriceRatio != 0 {
+		modelPrice *= meta.ImagePriceRatio
+	}
+	if !billing.GetQuotaSetting().EnableFreeModelPreConsume {
+		if groupRatioInfo.GroupRatio == 0 {
+			preConsumedQuota, freeModel = 0, true
+		} else if usePrice && modelPrice == 0 {
+			preConsumedQuota, freeModel = 0, true
+		} else if !usePrice && modelRatio == 0 {
+			preConsumedQuota, freeModel = 0, true
+		}
+	}
+	priceData := hosttypes.PriceData{
+		FreeModel: freeModel, ModelPrice: modelPrice, ModelRatio: modelRatio,
+		CompletionRatio: completionRatio, GroupRatioInfo: groupRatioInfo, UsePrice: usePrice,
+		CacheRatio: cacheRatio, ImageRatio: imageRatio, AudioRatio: audioRatio,
+		AudioCompletionRatio: audioCompletionRatio, CacheCreationRatio: cacheCreationRatio,
+		CacheCreation5mRatio: cacheCreationRatio,
+		CacheCreation1hRatio: cacheCreationRatio * claudeCacheCreation1hMultiplier,
+		QuotaToPreConsume:    preConsumedQuota,
+	}
+	if usePrice {
+		for name, ratio := range meta.BillingRatios {
+			priceData.AddOtherRatio(name, ratio)
+		}
+		quotaToPreConsume := priceData.ApplyOtherRatiosToFloat(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
+		quota, err := common.QuotaFromFloatStrict(quotaToPreConsume)
+		if err != nil {
+			return hosttypes.PriceData{}, err
+		}
+		priceData.QuotaToPreConsume = quota
+	}
+	info.PriceData = priceData
+	return priceData, nil
+}
+
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c contract.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
 	groupRatioInfo := HandleGroupRatio(c, info)
@@ -260,6 +378,9 @@ func HasModelBillingConfig(modelName string) bool {
 	if _, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
 		return true
 	}
+	if catalogpkg.AliasHasCompleteRoutePricing(modelName) {
+		return true
+	}
 	mode := billing.GetBillingMode(modelName)
 	if !billing.IsTieredBillingMode(mode) {
 		return false
@@ -269,9 +390,17 @@ func HasModelBillingConfig(modelName string) bool {
 }
 
 func modelPriceHelperTiered(c contract.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
+	mode := billing.GetBillingMode(info.OriginModelName)
 	exprStr, ok := billing.GetBillingExprForModel(info.OriginModelName)
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", info.OriginModelName)
+	}
+	return modelPriceHelperTieredWithContract(c, info, promptTokens, meta, groupRatioInfo, mode, exprStr)
+}
+
+func modelPriceHelperTieredWithContract(c contract.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo, mode, exprStr string) (hosttypes.PriceData, error) {
+	if strings.TrimSpace(exprStr) == "" {
+		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as %s but has no billing expression", info.OriginModelName, mode)
 	}
 
 	estimatedCompletionTokens := meta.MaxTokens
@@ -310,7 +439,7 @@ func modelPriceHelperTiered(c contract.Context, info *relaycommon.RelayInfo, pro
 
 	exprHash := price_expression.ExprHashString(exprStr)
 	snapshot := &price_expression.BillingSnapshot{
-		BillingMode:               billing.GetBillingMode(info.OriginModelName),
+		BillingMode:               mode,
 		ModelName:                 info.OriginModelName,
 		ExprString:                exprStr,
 		ExprHash:                  exprHash,

@@ -33,6 +33,8 @@ func setupBulkDeleteRouteTest(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelHealth{},
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{}, &ModelAliasRoutePricing{},
+		&ChannelModelDisabled{},
 		&GatewayConfigRevision{}, &GatewayConfigOutbox{},
 	))
 	dbx.DB = db

@@ -928,6 +928,11 @@ func restoreChannelModel(channelID int, modelName string, autoOnly bool) error {
 		return errors.New("model name must not be empty")
 	}
 	_, err := MutateGatewayRouting(func(tx *gorm.DB) error {
+		// The durable disable row is the authority the resync below reads, so it
+		// has to be cleared first or the rebuild would re-disable the model.
+		if err := clearChannelModelDisabledWithTx(tx, channelID, modelName, autoOnly); err != nil {
+			return err
+		}
 		query := tx.Model(&Ability{}).Where("channel_id = ? AND model = ?", channelID, modelName)
 		if autoOnly {
 			query = query.Where("auto_disabled = ?", true)

@@ -68,7 +68,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 
 import { ContextTierTable } from './context-tier-table'
@@ -162,9 +161,6 @@ export const ModelPricingEditorPanel = forwardRef<
   ref
 ) {
   const { t } = useTranslation()
-  const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
-  // Which stored method actually bills this model (independent of the tab
-  // being edited); persisted into billing_setting.billing_mode.
   const [activeMethod, setActiveMethod] = useState<PricingMode>('per-token')
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({
@@ -236,7 +232,6 @@ export const ModelPricingEditorPanel = forwardRef<
                 : 'per-token'
       // billingMode stores which method actually bills; the editor opens on it.
       setActiveMethod(storedMode)
-      setPricingMode(storedMode)
       setBillingExpr(editData.billingExpr || '')
       setRequestRuleExpr(editData.requestRuleExpr || '')
       setContextTiers(editData.billingContextTier || '')
@@ -253,7 +248,6 @@ export const ModelPricingEditorPanel = forwardRef<
         audioRatio: '',
         audioCompletionRatio: '',
       })
-      setPricingMode('per-token')
       setActiveMethod('per-token')
       setBillingExpr('')
       setRequestRuleExpr('')
@@ -414,11 +408,10 @@ export const ModelPricingEditorPanel = forwardRef<
     }
   }
 
-  const handleModeChange = (value: string) => {
+  const handleActiveMethodChange = (value: string) => {
     if (!isPricingMode(value)) return
-    const nextMode = value
-    setPricingMode(nextMode)
-    if (nextMode === 'tiered_expr' && !billingExpr) {
+    setActiveMethod(value)
+    if (value === 'tiered_expr' && !billingExpr) {
       setBillingExpr('tier("base", p * 0 + c * 0)')
     }
   }
@@ -430,17 +423,11 @@ export const ModelPricingEditorPanel = forwardRef<
         key: 'active-method',
         label: t('Active billing method'),
         multiline: true,
-        value:
-          activeMethod === pricingMode
-            ? t(getModeLabel(activeMethod))
-            : t('Editing {{edited}}; requests bill with {{active}}.', {
-                edited: t(getModeLabel(pricingMode)),
-                active: t(getModeLabel(activeMethod)),
-              }),
+        value: t(getModeLabel(activeMethod)),
       },
       ...buildPreviewRows(
         watchedValues,
-        pricingMode,
+        activeMethod,
         billingExpr,
         requestRuleExpr,
         promptPrice,
@@ -458,7 +445,6 @@ export const ModelPricingEditorPanel = forwardRef<
       contextTiers,
       laneEnabled,
       lanePrices,
-      pricingMode,
       promptPrice,
       requestRuleExpr,
       t,
@@ -489,7 +475,7 @@ export const ModelPricingEditorPanel = forwardRef<
     }
 
     if (
-      pricingMode === 'per-token' &&
+      activeMethod === 'per-token' &&
       toNumberOrNull(promptPrice) === null &&
       ((laneEnabled.completion && hasValue(lanePrices.completion)) ||
         laneConfigs.some(
@@ -502,7 +488,7 @@ export const ModelPricingEditorPanel = forwardRef<
     }
 
     if (
-      pricingMode === 'per-token' &&
+      activeMethod === 'per-token' &&
       laneEnabled.audioOutput &&
       !hasValue(lanePrices.audioInput)
     ) {
@@ -541,14 +527,13 @@ export const ModelPricingEditorPanel = forwardRef<
     editData,
     laneEnabled,
     lanePrices,
-    pricingMode,
     promptPrice,
     t,
   ])
 
   const validatePricingValues = useCallback(() => {
     if (
-      pricingMode === 'per-token' &&
+      activeMethod === 'per-token' &&
       toNumberOrNull(promptPrice) === null &&
       ((laneEnabled.completion && hasValue(lanePrices.completion)) ||
         laneConfigs.some(
@@ -562,7 +547,7 @@ export const ModelPricingEditorPanel = forwardRef<
     }
 
     if (
-      pricingMode === 'per-token' &&
+      activeMethod === 'per-token' &&
       laneEnabled.audioOutput &&
       !hasValue(lanePrices.audioInput)
     ) {
@@ -572,13 +557,13 @@ export const ModelPricingEditorPanel = forwardRef<
       return false
     }
 
-    if (pricingMode === 'context_tier') {
+    if (activeMethod === 'context_tier') {
       const tiersError = validateContextTiersStructured(contextTiers)
       setContextTiersError(tiersError)
       if (tiersError) return false
     }
 
-    if (pricingMode === 'context_tier_per_call') {
+    if (activeMethod === 'context_tier_per_call') {
       const callTiersError =
         validateContextCallTiersStructured(contextCallTiers)
       setContextCallTiersError(callTiersError)
@@ -590,7 +575,7 @@ export const ModelPricingEditorPanel = forwardRef<
     form,
     laneEnabled,
     lanePrices,
-    pricingMode,
+    activeMethod,
     promptPrice,
     t,
     contextTiers,
@@ -601,8 +586,8 @@ export const ModelPricingEditorPanel = forwardRef<
     (values: ModelPricingFormValues) => {
       const data: ModelRatioData = {
         name: values.name.trim(),
-        // billingMode is the ACTIVE method (what requests bill with), not the
-        // tab being edited; every method keeps its own stored prices.
+        // The selected method is both the edited panel and what requests bill
+        // with; every method keeps its own stored prices.
         billingMode: activeMethod,
         price: values.price || '',
         ratio: values.ratio || '',
@@ -706,11 +691,7 @@ export const ModelPricingEditorPanel = forwardRef<
                     <FieldLabel>{t('Active billing method')}</FieldLabel>
                     <Select
                       value={activeMethod}
-                      onValueChange={(v) => {
-                        if (typeof v === 'string' && isPricingMode(v)) {
-                          setActiveMethod(v)
-                        }
-                      }}
+                      onValueChange={handleActiveMethodChange}
                     >
                       <SelectTrigger className='w-full'>
                         <SelectValue>
@@ -739,50 +720,13 @@ export const ModelPricingEditorPanel = forwardRef<
                     </Select>
                     <FieldDescription>
                       {t(
-                        'This method is what requests actually bill with. Every method below keeps its own stored prices; picking one without prices falls back to per-token ratios.'
+                        'This method is what requests actually bill with. Every method keeps its own stored prices; picking one without prices falls back to per-token ratios.'
                       )}
                     </FieldDescription>
                   </Field>
 
-                  <Tabs
-                    value={pricingMode}
-                    onValueChange={handleModeChange}
-                    className='gap-4'
-                  >
-                    <TabsList className='no-scrollbar flex w-full justify-start overflow-x-auto sm:grid sm:grid-cols-5'>
-                      <TabsTrigger
-                        value='per-token'
-                        className='shrink-0 text-xs whitespace-nowrap sm:text-sm'
-                      >
-                        {t('Per-token')}
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value='per-request'
-                        className='shrink-0 text-xs whitespace-nowrap sm:text-sm'
-                      >
-                        {t('Per-request')}
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value='tiered_expr'
-                        className='shrink-0 text-xs whitespace-nowrap sm:text-sm'
-                      >
-                        {t('Expression')}
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value='context_tier'
-                        className='shrink-0 text-xs whitespace-nowrap sm:text-sm'
-                      >
-                        {t('Per-token tiers')}
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value='context_tier_per_call'
-                        className='shrink-0 text-xs whitespace-nowrap sm:text-sm'
-                      >
-                        {t('Per-call tiers')}
-                      </TabsTrigger>
-                    </TabsList>
-
-                    <TabsContent value='per-token' className='pt-0'>
+                  <div className='space-y-4'>
+                    {activeMethod === 'per-token' && (
                       <FieldGroup className='gap-5'>
                         <div className='flex flex-col gap-4'>
                           <Field>
@@ -839,9 +783,9 @@ export const ModelPricingEditorPanel = forwardRef<
                           })}
                         </div>
                       </FieldGroup>
-                    </TabsContent>
+                    )}
 
-                    <TabsContent value='per-request' className='pt-0'>
+                    {activeMethod === 'per-request' && (
                       <FieldGroup className='gap-5'>
                         <FormField
                           control={form.control}
@@ -880,9 +824,9 @@ export const ModelPricingEditorPanel = forwardRef<
                           )}
                         />
                       </FieldGroup>
-                    </TabsContent>
+                    )}
 
-                    <TabsContent value='tiered_expr' className='pt-0'>
+                    {activeMethod === 'tiered_expr' && (
                       <FieldGroup className='gap-5'>
                         <TieredPricingEditor
                           key={editorReloadToken}
@@ -893,8 +837,8 @@ export const ModelPricingEditorPanel = forwardRef<
                           onRequestRuleExprChange={setRequestRuleExpr}
                         />
                       </FieldGroup>
-                    </TabsContent>
-                    <TabsContent value='context_tier' className='pt-0'>
+                    )}
+                    {activeMethod === 'context_tier' && (
                       <FieldGroup className='gap-4'>
                         <p className='text-muted-foreground text-sm'>
                           {t(
@@ -915,8 +859,8 @@ export const ModelPricingEditorPanel = forwardRef<
                           </p>
                         ) : null}
                       </FieldGroup>
-                    </TabsContent>
-                    <TabsContent value='context_tier_per_call' className='pt-0'>
+                    )}
+                    {activeMethod === 'context_tier_per_call' && (
                       <FieldGroup className='gap-4'>
                         <p className='text-muted-foreground text-sm'>
                           {t(
@@ -940,8 +884,8 @@ export const ModelPricingEditorPanel = forwardRef<
                           </p>
                         ) : null}
                       </FieldGroup>
-                    </TabsContent>
-                  </Tabs>
+                    )}
+                  </div>
                 </div>
               </FieldGroup>
 

@@ -655,7 +655,7 @@ function ChannelMutateDrawerContent({
   })
 
   // Fetch available groups
-  const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
+  const { isLoading: isLoadingGroups } = useQuery({
     queryKey: ['groups'],
     queryFn: getGroups,
     enabled: isPresented,
@@ -741,8 +741,6 @@ function ChannelMutateDrawerContent({
   const upstreamModelUpdateCheckEnabled = useWatch({ control: form.control, name: 'upstream_model_update_check_enabled' })
   const currentSettings = useWatch({ control: form.control, name: 'settings' })
   const currentAdvancedCustom = useWatch({ control: form.control, name: 'advanced_custom' })
-  const currentTestModel = useWatch({ control: form.control, name: 'test_model' })
-  const currentAutoBan = useWatch({ control: form.control, name: 'auto_ban' })
   const currentTag = useWatch({ control: form.control, name: 'tag' })
   const currentRemark = useWatch({ control: form.control, name: 'remark' })
   const currentStatusCodeMapping = useWatch({ control: form.control, name: 'status_code_mapping' })
@@ -906,16 +904,6 @@ function ChannelMutateDrawerContent({
     return [...tags]
   }, [tagOptionsData, currentTag])
 
-  // Transform groups to multi-select options
-  const groupOptions = useMemo(() => {
-    if (!groupsData?.data) return []
-    const allGroups = new Set([...groupsData.data, ...(currentGroups || [])])
-    return [...allGroups].map((group) => ({
-      value: group,
-      label: group,
-    }))
-  }, [groupsData, currentGroups])
-
   // Parse current models as array
   const currentModelsArray = useMemo(
     () => parseModelsString(currentModels),
@@ -1002,10 +990,6 @@ function ChannelMutateDrawerContent({
     ? 'error'
     : 'idle'
 
-  const routingStrategyConfigured = Boolean(
-    currentTestModel?.trim() ||
-      (currentAutoBan ?? 1) !== 1
-  )
   const internalNotesConfigured = Boolean(
     currentTag?.trim() || currentRemark?.trim()
   )
@@ -1066,13 +1050,6 @@ function ChannelMutateDrawerContent({
     }
   }
   const advancedNavItems: ChannelEditorNavItem[] = [
-    {
-      id: ADVANCED_SETTINGS_SECTION_IDS.routingStrategy,
-      title: t('Routing Strategy'),
-      status: advancedStatus,
-      icon: <Route className='h-4 w-4' aria-hidden='true' />,
-      configured: routingStrategyConfigured,
-    },
     {
       id: ADVANCED_SETTINGS_SECTION_IDS.internalNotes,
       title: t('Internal Notes'),
@@ -3540,103 +3517,12 @@ function ChannelMutateDrawerContent({
                             />
                           </div>
 
-                          <div className='border-border/60 rounded-lg border p-4'>
-                            <FormField
-                              control={form.control}
-                              name='group'
-                              render={({ field }) => (
-                                <FormItem className='space-y-3'>
-                                  <div className='flex items-center gap-2'>
-                                    <FormLabel>{t('Groups *')}</FormLabel>
-                                    <FormDescription>
-                                      {t(FIELD_DESCRIPTIONS.GROUP)}
-                                    </FormDescription>
-                                  </div>
-                                  <FormControl>
-                                    <MultiSelect
-                                      options={groupOptions}
-                                      selected={field.value}
-                                      onChange={field.onChange}
-                                      placeholder={t(
-                                        FIELD_PLACEHOLDERS.GROUP
-                                      )}
-                                    />
-                                  </FormControl>
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-                          </div>
                         </div>
                       </ChannelModelsSection>
                     </div>
 
                     <div className='flex flex-col gap-5'>
-                      {/* ── Routing & Overrides ── */}
                       <div className='flex flex-col gap-4 pb-6 last:pb-0'>
-                        <CardHeading
-                          title={t('Routing & Overrides')}
-                          icon={<Route className='h-4 w-4' />}
-                          iconTone='info'
-                        />
-                        <div
-                          id={ADVANCED_SETTINGS_SECTION_IDS.routingStrategy}
-                          className={configuredAdvancedSectionClassName(
-                            'flex scroll-mt-4 flex-col gap-4 rounded-lg p-4',
-                            routingStrategyConfigured
-                          )}
-                        >
-                            <SubHeading
-                              title={t('Routing Strategy')}
-                              icon={<Route className='h-3.5 w-3.5' />}
-                              iconTone='info'
-                            />
-
-                            <FormField
-                              control={form.control}
-                              name='test_model'
-                              render={({ field }) => (
-                                <FormItem>
-                                  <FormLabel>{t('Test Model')}</FormLabel>
-                                  <FormControl>
-                                    <Input
-                                      placeholder={t(
-                                        FIELD_PLACEHOLDERS.TEST_MODEL
-                                      )}
-                                      {...field}
-                                    />
-                                  </FormControl>
-                                  <FormDescription>
-                                    {t(FIELD_DESCRIPTIONS.TEST_MODEL)}
-                                  </FormDescription>
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-                            <FormField
-                              control={form.control}
-                              name='auto_ban'
-                              render={({ field }) => (
-                                <FormItem className='flex items-center justify-between'>
-                                  <div className='space-y-0.5'>
-                                    <FormLabel>{t('Auto Ban')}</FormLabel>
-                                    <FormDescription>
-                                      {t(FIELD_DESCRIPTIONS.AUTO_BAN)}
-                                    </FormDescription>
-                                  </div>
-                                  <FormControl>
-                                    <Switch
-                                      checked={field.value === 1}
-                                      onCheckedChange={(checked) =>
-                                        field.onChange(checked ? 1 : 0)
-                                      }
-                                    />
-                                  </FormControl>
-                                </FormItem>
-                              )}
-                            />
-                          </div>
-
                           <div
                             id={ADVANCED_SETTINGS_SECTION_IDS.internalNotes}
                             className={configuredAdvancedSectionClassName(

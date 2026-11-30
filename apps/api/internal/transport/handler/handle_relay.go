@@ -207,6 +207,7 @@ func Relay(c contract.Context, relayFormat types.RelayFormat) {
 		}
 	}
 
+	lastPricingId := relayInfo.RoutePricingId
 	defer func() {
 		// Refund unconditionally whenever a session was pre-consumed: a panic
 		// in any downstream helper still runs this defer with newAPIError==nil,
@@ -308,6 +309,27 @@ func Relay(c contract.Context, relayFormat types.RelayFormat) {
 			}
 			logger.LogError(c.Context(), channelErr.Error())
 			break
+		}
+		if relayInfo.RoutePricingId != lastPricingId {
+			repriced, repriceErr := helper.ModelPriceHelper(c, relayInfo, relayInfo.GetEstimatePromptTokens(), meta)
+			if repriceErr != nil {
+				newAPIError = types.NewError(repriceErr, types.ErrorCodeModelPriceError, types.ErrOptionWithSkipRetry())
+				break
+			}
+			if relayInfo.Billing != nil {
+				if reserveErr := relayInfo.Billing.Reserve(repriced.QuotaToPreConsume); reserveErr != nil {
+					newAPIError = types.NewError(reserveErr, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+					break
+				}
+				relayInfo.PriceData.FreeModel = false
+				relayInfo.FinalPreConsumedQuota = relayInfo.Billing.GetPreConsumedQuota()
+			} else if !repriced.FreeModel {
+				newAPIError = billing.PreConsumeBilling(c, repriced.QuotaToPreConsume, relayInfo)
+				if newAPIError != nil {
+					break
+				}
+			}
+			lastPricingId = relayInfo.RoutePricingId
 		}
 		// The attempt slot is consumed only when we are about to dial the
 		// upstream (mono: next_attempt fires at select-success, not at the
@@ -744,6 +766,7 @@ func getChannel(c contract.Context, info *relaycommon.RelayInfo, retryParam *cat
 		// index that never served the attempt.
 		if selected, ok := common.GetCtxKey(c, constant.ContextKeySelectedRoute); ok {
 			if route, cast := selected.(*catalog.SelectedRoute); cast && route != nil {
+				info.RoutePricingId = route.PricingId
 				return route, nil
 			}
 		}
@@ -767,6 +790,7 @@ func getChannel(c contract.Context, info *relaycommon.RelayInfo, retryParam *cat
 		if routeErr != nil {
 			return nil, types.NewError(routeErr, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
+		info.RoutePricingId = route.PricingId
 		return route, nil
 	}
 	route, selectGroup, err := catalog.SelectChannel(retryParam)
@@ -781,6 +805,7 @@ func getChannel(c contract.Context, info *relaycommon.RelayInfo, retryParam *cat
 	if newAPIError := middleware.SetupContextForSelectedChannel(c, route, info.OriginModelName); newAPIError != nil {
 		return nil, newAPIError
 	}
+	info.RoutePricingId = route.PricingId
 	return route, nil
 }
 

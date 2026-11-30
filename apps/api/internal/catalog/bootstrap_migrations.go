@@ -22,6 +22,10 @@ func init() {
 		seedUnitHealthColumns,
 		SeedChannelModelRoutes,
 		SeedModelAliasDispatchPolicies,
+		MigrateLegacyAliasRoutes,
+		MigrateChannelModelMappingsToAliasRoutes,
+		MigrateAliasVisibleGroupsFromMembers,
+		MigrateAliasMemberDisabledState,
 		InitializeGatewayConfigRevision,
 	)
 }

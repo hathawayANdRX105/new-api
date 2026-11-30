@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
@@ -34,7 +34,7 @@ type RoutingTabContextValue = {
 }
 
 const RoutingTabContext = createContext<RoutingTabContextValue>({
-  tab: 'reliability',
+  tab: 'units',
   setTab: () => {},
 })
 
@@ -45,7 +45,7 @@ export function RoutingTabProvider({
 }: {
   children: ReactNode
 }) {
-  const [tab, setTab] = useState<RoutingTabId>('reliability')
+  const [tab, setTab] = useState<RoutingTabId>('units')
   return (
     <RoutingTabContext.Provider value={{ tab, setTab }}>
       {children}
@@ -63,20 +63,20 @@ export function RoutingTabs() {
       <button
         type='button'
         role='tab'
-        aria-selected={tab === 'reliability'}
-        onClick={() => setTab('reliability')}
-        className={cnTab(tab === 'reliability')}
-      >
-        {t('Global')}
-      </button>
-      <button
-        type='button'
-        role='tab'
         aria-selected={tab === 'units'}
         onClick={() => setTab('units')}
         className={cnTab(tab === 'units')}
       >
         {t('Routing')}
+      </button>
+      <button
+        type='button'
+        role='tab'
+        aria-selected={tab === 'reliability'}
+        onClick={() => setTab('reliability')}
+        className={cnTab(tab === 'reliability')}
+      >
+        {t('Global')}
       </button>
       <button
         type='button'
@@ -98,15 +98,33 @@ export function RoutingContent({
   defaultValues: RoutingReliabilitySectionProps['defaultValues']
 }) {
   const { tab } = useContext(RoutingTabContext)
+  const [visitedTabs, setVisitedTabs] = useState<Set<RoutingTabId>>(
+    () => new Set(['units']),
+  )
+
+  useEffect(() => {
+    setVisitedTabs((previous) => {
+      if (previous.has(tab)) return previous
+      return new Set(previous).add(tab)
+    })
+  }, [tab])
 
   return (
     <div>
-      {tab === 'reliability' ? (
-        <RoutingReliabilitySection defaultValues={defaultValues} />
-      ) : tab === 'health' ? (
-        <ChannelHealthSection />
-      ) : (
-        <RouteUnitsSection />
+      {visitedTabs.has('reliability') && (
+        <div className={tab === 'reliability' ? 'block' : 'hidden'}>
+          <RoutingReliabilitySection defaultValues={defaultValues} />
+        </div>
+      )}
+      {visitedTabs.has('health') && (
+        <div className={tab === 'health' ? 'block' : 'hidden'}>
+          <ChannelHealthSection />
+        </div>
+      )}
+      {visitedTabs.has('units') && (
+        <div className={tab === 'units' ? 'block' : 'hidden'}>
+          <RouteUnitsSection active={tab === 'units'} />
+        </div>
       )}
     </div>
   )

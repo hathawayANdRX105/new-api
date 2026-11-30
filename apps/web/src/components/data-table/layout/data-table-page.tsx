@@ -330,8 +330,20 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
 
   const toolbarNode = renderToolbar(props, viewToggle)
   const mobileNode = renderMobile(props, showMobile, cardViewActive, viewMode)
-  const desktopNode = renderDesktop(props, showMobile, cardViewActive, viewMode)
   const paginationNode = renderPagination(props)
+  const paginationInsideCard =
+    props.paginationInFooter === false &&
+    props.fixedHeight !== false &&
+    cardViewActive &&
+    viewMode === DATA_TABLE_VIEW_MODES.CARD &&
+    !showMobile
+  const desktopNode = renderDesktop(
+    props,
+    showMobile,
+    cardViewActive,
+    viewMode,
+    paginationInsideCard ? paginationNode : null
+  )
 
   return (
     <>
@@ -353,7 +365,7 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
           handle its own visibility, we just gate it to non-mobile. */}
       {!showMobile && props.bulkActions}
 
-      {paginationNode}
+      {paginationInsideCard ? null : paginationNode}
     </>
   )
 }
@@ -393,7 +405,7 @@ function renderPagination<TData>(
   return props.paginationInFooter !== false ? (
     <PageFooterPortal>{pagination}</PageFooterPortal>
   ) : (
-    <div className='pt-2'>{pagination}</div>
+    <div className='pt-2 pr-14'>{pagination}</div>
   )
 }
 
@@ -481,7 +493,8 @@ function renderDesktop<TData>(
   props: DataTablePageProps<TData>,
   showMobile: boolean,
   cardViewActive: boolean,
-  viewMode: DataTableViewMode
+  viewMode: DataTableViewMode,
+  inlinePagination?: React.ReactNode
 ): React.ReactNode {
   if (showMobile) {
     return null
@@ -512,6 +525,11 @@ function renderDesktop<TData>(
             props.getRowClassName?.(row, { isMobile: false })
           }
         />
+        {inlinePagination ? (
+          <div className='border-border/60 mt-3 border-t pt-3 pr-14'>
+            {inlinePagination}
+          </div>
+        ) : null}
       </div>
     )
   }

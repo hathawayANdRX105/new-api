@@ -29,6 +29,8 @@ func withDispatchFixture(t *testing.T, channels []*Channel, group string, aliase
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
 	prevPolicies := dispatchPolicies
 	prevContextRoutes := contextRoutesByAlias
 	prevMemoryCache := common.MemoryCacheEnabled
@@ -37,6 +39,8 @@ func withDispatchFixture(t *testing.T, channels []*Channel, group string, aliase
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
 		dispatchPolicies = prevPolicies
 		contextRoutesByAlias = prevContextRoutes
 		channelSyncLock.Unlock()
@@ -65,20 +69,63 @@ func withDispatchFixture(t *testing.T, channels []*Channel, group string, aliase
 	channelsIDM = idm
 	channel2advancedCustomConfig = advancedCustomConfig
 
-	// Build alias2routes from provided routes (weighted-pool aliases)
+	// The selector resolves candidates through the alias's context layers, so
+	// the fixture publishes both shapes from one source: weighted-pool routes
+	// get one catch-all layer, context-range rows get one range layer per
+	// distinct interval (a zero ContextMax is the unbounded upper end).
 	alias2routes = make(map[string][]routeCandidate)
-	for _, r := range routes {
-		alias2routes[r.PublicModelAlias] = append(
-			alias2routes[r.PublicModelAlias],
-			routeCandidate{
-				routeId:       r.Id,
-				channelId:     r.ChannelId,
-				keyIndex:      r.KeyIndex,
-				upstreamModel: r.UpstreamModel,
-				staticWeight:  r.StaticWeight,
-			},
-		)
+	aliasLayersByAlias = make(map[string][]ModelAliasRouteLayer)
+	aliasMembersByLayer = make(map[int][]ModelAliasRouteMember)
+	allLayerByAlias := make(map[string]ModelAliasRouteLayer)
+	nextLayerID, nextMemberID := 1, 1
+
+	appendCandidate := func(alias string, layer ModelAliasRouteLayer, routeID, channelID, keyIndex int, upstream string, weight int) {
+		member := ModelAliasRouteMember{
+			Id: nextMemberID, LayerId: layer.Id, ChannelId: channelID, KeyIndex: keyIndex,
+			UpstreamModel: upstream, Enabled: true,
+		}
+		nextMemberID++
+		aliasMembersByLayer[layer.Id] = append(aliasMembersByLayer[layer.Id], member)
+		alias2routes[alias] = append(alias2routes[alias], routeCandidate{
+			routeId: routeID, layerId: layer.Id, memberId: member.Id,
+			channelId: channelID, keyIndex: keyIndex, upstreamModel: upstream, staticWeight: weight,
+		})
 	}
+
+	for _, r := range routes {
+		layer, ok := allLayerByAlias[r.PublicModelAlias]
+		if !ok {
+			layer = ModelAliasRouteLayer{Id: nextLayerID, Alias: r.PublicModelAlias, Kind: "all", Enabled: true}
+			nextLayerID++
+			allLayerByAlias[r.PublicModelAlias] = layer
+			aliasLayersByAlias[r.PublicModelAlias] = append(aliasLayersByAlias[r.PublicModelAlias], layer)
+		}
+		appendCandidate(r.PublicModelAlias, layer, r.Id, r.ChannelId, r.KeyIndex, r.UpstreamModel, r.StaticWeight)
+	}
+
+	for alias, ctxRoutes := range contextRoutes {
+		layerByInterval := make(map[[2]int]ModelAliasRouteLayer)
+		for _, r := range ctxRoutes {
+			key := [2]int{r.ContextMin, r.ContextMax}
+			layer, ok := layerByInterval[key]
+			if !ok {
+				layer = ModelAliasRouteLayer{Id: nextLayerID, Alias: alias, Kind: "range", Enabled: true}
+				if r.ContextMin != 0 {
+					min := int64(r.ContextMin)
+					layer.ContextMin = &min
+				}
+				if r.ContextMax != 0 {
+					max := int64(r.ContextMax)
+					layer.ContextMax = &max
+				}
+				nextLayerID++
+				layerByInterval[key] = layer
+				aliasLayersByAlias[alias] = append(aliasLayersByAlias[alias], layer)
+			}
+			appendCandidate(alias, layer, r.Id, r.ChannelId, r.KeyIndex, r.UpstreamModel, r.StaticWeight)
+		}
+	}
+
 	dispatchPolicies = policies
 	contextRoutesByAlias = contextRoutes
 	channelSyncLock.Unlock()
@@ -88,6 +135,8 @@ func withDispatchFixture(t *testing.T, channels []*Channel, group string, aliase
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
 		dispatchPolicies = prevPolicies
 		contextRoutesByAlias = prevContextRoutes
 		channelSyncLock.Unlock()
@@ -125,8 +174,8 @@ func testContextRoute(id int, alias string, contextMin, contextMax, channelId in
 }
 
 // TestContextRangeIntervalMatchingBoundaries pins the interval rule of
-// context-range matching: a row matches when ContextMin <= inputTokens <=
-// ContextMax, with ContextMax == 0 meaning unbounded. An interval with
+// context-range matching: a layer matches when ContextMin <= inputTokens <
+// ContextMax, with a nil ContextMax meaning unbounded. An interval with
 // min > max can never satisfy both halves of the condition, so it is dead
 // configuration — and zero tokens can never enter an interval with min > 0.
 func TestContextRangeIntervalMatchingBoundaries(t *testing.T) {
@@ -169,8 +218,8 @@ func TestContextRangeIntervalMatchingBoundaries(t *testing.T) {
 	}{
 		{name: "input equals context_min matches", alias: aliasBounded, inputTokens: 100, wantChannel: 3101},
 		{name: "input inside the interval matches", alias: aliasBounded, inputTokens: 150, wantChannel: 3101},
-		{name: "input equals context_max matches", alias: aliasBounded, inputTokens: 200, wantChannel: 3101},
-		{name: "context_max 0 is unbounded", alias: aliasBounded, inputTokens: 2_000_000, wantChannel: 3102},
+		{name: "input at the exclusive upper bound does not match", alias: aliasBounded, inputTokens: 200, wantChannel: 0},
+		{name: "unbounded context_max matches", alias: aliasBounded, inputTokens: 2_000_000, wantChannel: 3102},
 		{name: "zero tokens never enter a min>0 interval", alias: aliasBounded, inputTokens: 0, wantChannel: 0},
 		{name: "gap between intervals does not match", alias: aliasBounded, inputTokens: 201, wantChannel: 0},
 		{name: "min>max interval rejects a token below min", alias: aliasInverted, inputTokens: 50, wantChannel: 0},
@@ -294,15 +343,18 @@ func TestContextRangeFallsBackWhenNoIntervalMatches(t *testing.T) {
 }
 
 // TestContextRangeFallbackResolvesFromDBWhenCacheOff pins the same fallback on
-// the cache-off path: with MEMORY_CACHE_ENABLED off the policy, the context
-// rows and the fallback alias's weighted pool all come from per-request
-// database reads, and the snapshot globals must not be consulted.
+// the cache-off path: with MEMORY_CACHE_ENABLED off the policy, the alias
+// context layers and the fallback alias's weighted pool all come from
+// per-request database reads, and the snapshot globals must not be consulted.
 func TestContextRangeFallbackResolvesFromDBWhenCacheOff(t *testing.T) {
 	const group, aliasA, aliasB = "ctx-off-group", "ctx-off-a", "ctx-off-b"
 
 	cleanupDB := withRouteDB(t)
 	defer cleanupDB()
-	require.NoError(t, dbx.DB.AutoMigrate(&ModelAliasDispatchPolicy{}, &ModelAliasContextRoute{}))
+	require.NoError(t, dbx.DB.AutoMigrate(
+		&ModelAliasDispatchPolicy{}, &ModelAliasContextRoute{},
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{}, &ModelAliasRoutePricing{},
+	))
 
 	seedGroupIsolationChannel(t, dbx.DB, 3901, []string{group}, aliasB)
 
@@ -310,15 +362,24 @@ func TestContextRangeFallbackResolvesFromDBWhenCacheOff(t *testing.T) {
 	require.NoError(t, dbx.DB.Create(&ModelAliasDispatchPolicy{
 		Alias: aliasA, Mode: "context_range", FallbackAlias: &fallback,
 	}).Error)
-	require.NoError(t, dbx.DB.Create(&ModelAliasContextRoute{
-		Alias: aliasA, ContextMin: 1, ContextMax: 100, ChannelId: 3999,
-		UpstreamModel: "up-a", StaticWeight: 100, Enabled: true,
+	// A's interval is a real alias range layer now; the selector resolves it
+	// from the database when the memory cache is off.
+	min, max := int64(1), int64(100)
+	rangeLayer := ModelAliasRouteLayer{
+		Alias: aliasA, Kind: "range", ContextMin: &min, ContextMax: &max, Enabled: true,
+	}
+	require.NoError(t, dbx.DB.Create(&rangeLayer).Error)
+	require.NoError(t, dbx.DB.Create(&ModelAliasRouteMember{
+		LayerId: rangeLayer.Id, ChannelId: 3999, KeyIndex: 0,
+		UpstreamModel: "up-a", Enabled: true,
 	}).Error)
 
 	prevMemoryCache := common.MemoryCacheEnabled
 	prevGroups := group2model2channels
 	prevIDM := channelsIDM
 	prevAliasRoutes := alias2routes
+	prevAliasLayers := aliasLayersByAlias
+	prevAliasMembers := aliasMembersByLayer
 	prevPolicies := dispatchPolicies
 	prevContextRoutes := contextRoutesByAlias
 	common.MemoryCacheEnabled = false
@@ -328,6 +389,8 @@ func TestContextRangeFallbackResolvesFromDBWhenCacheOff(t *testing.T) {
 	channelsIDM = nil
 	group2model2channels = nil
 	alias2routes = nil
+	aliasLayersByAlias = nil
+	aliasMembersByLayer = nil
 	dispatchPolicies = nil
 	contextRoutesByAlias = nil
 	channelSyncLock.Unlock()
@@ -336,6 +399,8 @@ func TestContextRangeFallbackResolvesFromDBWhenCacheOff(t *testing.T) {
 		group2model2channels = prevGroups
 		channelsIDM = prevIDM
 		alias2routes = prevAliasRoutes
+		aliasLayersByAlias = prevAliasLayers
+		aliasMembersByLayer = prevAliasMembers
 		dispatchPolicies = prevPolicies
 		contextRoutesByAlias = prevContextRoutes
 		channelSyncLock.Unlock()

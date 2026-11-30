@@ -1,17 +1,16 @@
 package channel
 
 // Model-level isolation (DisableChannelModel) must hold across every unrelated
-// ability-table mutation. Production exhibited the failure loop this file pins:
-// the health system isolated a failing model (abilities enabled=false), but
-// route rows stayed enabled so the model kept receiving traffic, and the next
-// channel edit rebuilt the abilities back to enabled, resurrecting the model in
-// the marketplace while its upstream was still dead.
+// derived-row mutation. Abilities are alias-scoped derived data: a channel edit,
+// a tag flip, a status cycle or FixAbility deletes and reinserts them. The
+// durable channel_model_disabled row is the authority that keeps the isolation
+// alive across those rebuilds, so a dead upstream cannot be resurrected in the
+// marketplace or keep receiving traffic through a route row.
 //
 // The invariant under test: route rows derive their enabled flag from the
-// ability rows of the same (channel, model) pair, and ability rebuilds keep
-// existing per-model isolation. A whole-channel disable/enable cycle is the
-// documented reset: it clears isolation wholesale, abilities and routes
-// together.
+// ability rows of the same (channel, alias) pair, and ability rebuilds preserve
+// the durable per-model isolation. RestoreChannelModel is the explicit operator
+// recovery path that clears it.
 
 import (
 	"testing"
@@ -37,6 +36,8 @@ func setupIsolationTest(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&Channel{}, &Ability{}, &ChannelModelRoute{}, &ChannelModelHealth{},
+		&ModelAliasProfile{}, &ModelAliasRouteLayer{}, &ModelAliasRouteMember{},
+		&ModelAliasRoutePricing{}, &ChannelModelDisabled{},
 		&GatewayConfigRevision{}, &GatewayConfigOutbox{},
 	))
 	dbx.DB = db
@@ -168,25 +169,33 @@ func TestChannelEditPreservesModelIsolation(t *testing.T) {
 	assert.True(t, routes["model-c"])
 }
 
-func TestRemoveAndReaddModelClearsIsolation(t *testing.T) {
+func TestRemoveAndReaddModelKeepsDurableIsolation(t *testing.T) {
 	setupIsolationTest(t)
 	channel := seedIsolationChannel(t, 9103, "model-a,model-b")
 	require.NoError(t, DisableChannelModel(9103, "model-a"))
 
-	// Removing the model drops its rows entirely; re-adding creates fresh
-	// ones. That round trip is the explicit admin recovery path.
+	// Removing the model drops its derived rows, but the durable disable row
+	// survives inventory churn: re-adding a known-dead model must not put it
+	// back into rotation.
 	channel.Models = "model-b"
 	require.NoError(t, channel.Update())
 	channel.Models = "model-a,model-b"
 	require.NoError(t, channel.Update())
 
 	abilities := abilityEnabledByModel(t, 9103)
-	assert.True(t, abilities["model-a"], "re-added model must start enabled")
+	assert.False(t, abilities["model-a"], "re-added model must stay isolated")
 	routes := routeEnabledByAlias(t, 9103)
-	assert.True(t, routes["model-a"], "re-added model must be routable again")
+	assert.False(t, routes["model-a"], "re-added model must not be routable while isolated")
+
+	// The explicit operator recovery path clears the durable row.
+	require.NoError(t, RestoreChannelModel(9103, "model-a"))
+	abilities = abilityEnabledByModel(t, 9103)
+	assert.True(t, abilities["model-a"], "the explicit recovery must revive the model")
+	routes = routeEnabledByAlias(t, 9103)
+	assert.True(t, routes["model-a"], "a recovered model must be routable again")
 }
 
-func TestChannelStatusCycleResetsIsolationWholesale(t *testing.T) {
+func TestChannelStatusCyclePreservesModelIsolation(t *testing.T) {
 	setupIsolationTest(t)
 	seedIsolationChannel(t, 9104, "model-a,model-b")
 	require.NoError(t, DisableChannelModel(9104, "model-a"))
@@ -199,9 +208,10 @@ func TestChannelStatusCycleResetsIsolationWholesale(t *testing.T) {
 
 	require.True(t, StoreUpdateChannelStatus(9104, "", common.ChannelStatusEnabled, "test"),
 		"re-enabling a disabled channel must take effect")
-	assert.Equal(t, map[string]bool{"model-a": true, "model-b": true}, abilityEnabledByModel(t, 9104))
-	assert.Equal(t, map[string]bool{"model-a": true, "model-b": true}, routeEnabledByAlias(t, 9104),
-		"a re-enabled channel must not leave route rows disabled behind enabled abilities")
+	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true}, abilityEnabledByModel(t, 9104),
+		"a status cycle must not clear the durable per-model isolation")
+	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true}, routeEnabledByAlias(t, 9104),
+		"routes must agree with the rebuilt abilities after the cycle")
 }
 
 func TestDisableChannelModelIsolatesMultipleModels(t *testing.T) {
@@ -249,11 +259,11 @@ func TestTagStatusFlipDoesNotLeakAcrossChannels(t *testing.T) {
 	require.NoError(t, DisableChannelByTag(tag))
 	require.NoError(t, EnableChannelByTag(tag))
 
-	// The tag flip resets isolation on channels carrying the tag, and must
-	// leave channels outside the tag untouched.
-	assert.Equal(t, map[string]bool{"model-a": true, "model-b": true},
-		abilityEnabledByModel(t, 9107), "tag flip resets isolation on tagged channels")
-	assert.Equal(t, map[string]bool{"model-a": true, "model-b": true},
+	// A tag flip no longer clears durable model isolation; it must leave the
+	// tagged channel's isolation in place and the untagged channel untouched.
+	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true},
+		abilityEnabledByModel(t, 9107), "tag flip must not clear a durable model isolation")
+	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true},
 		routeEnabledByAlias(t, 9107))
 	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true},
 		abilityEnabledByModel(t, 9108), "untagged channel isolation must be untouched")
@@ -322,7 +332,7 @@ func TestRebuildChannelRoutingSyncsAddedAndRemovedModels(t *testing.T) {
 		routeEnabledByAlias(t, 9111), "route rows must match the rebuilt model list")
 }
 
-func TestFixAbilityReseedsRoutesFromRebuiltAbilities(t *testing.T) {
+func TestFixAbilityRebuildsRoutesFromDurableState(t *testing.T) {
 	setupIsolationTest(t)
 	seedIsolationChannel(t, 9105, "model-a,model-b")
 	require.NoError(t, DisableChannelModel(9105, "model-a"))
@@ -332,9 +342,9 @@ func TestFixAbilityReseedsRoutesFromRebuiltAbilities(t *testing.T) {
 	require.Equal(t, 1, success)
 	require.Equal(t, 0, failed)
 
-	// FixAbility is the explicit full-reset: rebuilt abilities are all enabled
-	// for an enabled channel, and the route rows must not keep stale disabled
-	// flags from before the reset.
-	assert.Equal(t, map[string]bool{"model-a": true, "model-b": true}, abilityEnabledByModel(t, 9105))
-	assert.Equal(t, map[string]bool{"model-a": true, "model-b": true}, routeEnabledByAlias(t, 9105))
+	// FixAbility re-derives the alias rows from the durable disable table, so a
+	// known-dead model stays isolated across the repair and its route row must
+	// agree instead of resurrecting the upstream.
+	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true}, abilityEnabledByModel(t, 9105))
+	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true}, routeEnabledByAlias(t, 9105))
 }

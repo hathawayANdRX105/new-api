@@ -124,21 +124,21 @@ func TestChannelDeleteWithTxCleansUnitHealth(t *testing.T) {
 	assertUnitRowGone(t, channel.Id, 0, "model-a")
 }
 
-// ---- D. Channel.UpdateAbilities: model-list edit end-to-end ----
+// ---- D. Channel.Update: model-list edit end-to-end ----
 
-// TestUpdateAbilitiesRemovesOrphanedUnitHealth verifies that when a channel's
-// model list is narrowed, UpdateAbilities deletes the unit rows for the removed
-// model while preserving the state of the kept model.
-func TestUpdateAbilitiesRemovesOrphanedUnitHealth(t *testing.T) {
+// TestChannelUpdateRemovesOrphanedUnitHealth verifies that when a channel's
+// model list is narrowed, the channel save path deletes the unit rows for the
+// removed model while preserving the state of the kept model. Ability rebuilds
+// no longer run inside UpdateAbilities; SyncChannelModelRoutesWithTx owns the
+// cleanup now.
+func TestChannelUpdateRemovesOrphanedUnitHealth(t *testing.T) {
 	withUnitHealthDB(t)
 	channel := seedDeletableChannel(t, 8808, "model-a,model-b")
 	seedCoolingUnit(t, channel.Id, 0, "model-a", 1_000_000)
 	seedCoolingUnit(t, channel.Id, 0, "model-b", 1_000_000)
 
-	// Narrow the model list in memory: UpdateAbilities reads channel.Models,
-	// not the DB row.
 	channel.Models = "model-a"
-	require.NoError(t, channel.UpdateAbilities(dbx.DB))
+	require.NoError(t, channel.Update())
 
 	assertUnitRowGone(t, channel.Id, 0, "model-b")
 	assertUnitRowPresent(t, channel.Id, 0, "model-a")
