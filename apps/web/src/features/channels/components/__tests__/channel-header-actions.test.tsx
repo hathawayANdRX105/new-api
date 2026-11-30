@@ -108,11 +108,9 @@ async function renderChannelsPage(
 }
 
 function pageTabLabels(host: HTMLElement): string[] {
-  const tabBar = host.querySelector('[data-slot="tabs-list"]')
-  assert.ok(tabBar, 'expected the page tab bar to render')
-  return [
-    ...tabBar.querySelectorAll<HTMLButtonElement>('[data-slot="tabs-trigger"]'),
-  ].map((tab) => tab.textContent?.trim() ?? '')
+  const tabs = host.querySelectorAll<HTMLButtonElement>('header [role="tab"]')
+  assert.ok(tabs.length > 0, 'expected the page tab bar to render')
+  return [...tabs].map((tab) => tab.textContent?.trim() ?? '')
 }
 
 function getActionsTrigger(host: HTMLElement): HTMLElement {
@@ -152,7 +150,7 @@ describe('channel page header actions', () => {
     assert.ok(header, 'expected the page header to render')
     const heading = header.querySelector('h1')
     assert.ok(heading, 'expected the page title to render')
-    const tabList = header.querySelector('[data-slot="tabs-list"]')
+    const tabList = header.querySelector('[role="tab"]')
     assert.ok(tabList, 'expected the tab bar to render')
     const trigger = getActionsTrigger(host)
 
@@ -165,9 +163,9 @@ describe('channel page header actions', () => {
     assert.ok(panels.length > 0, 'expected the tab panels to render')
     assert.equal(panels.some((panel) => panel.contains(trigger)), false)
 
-    // 标题与操作用同一行：操作区挂在标题所在的行容器里，页签另起一行。
+    // 标题、页签与操作共用同一行容器。
     assert.equal(heading.parentElement?.contains(trigger), true)
-    assert.equal(heading.parentElement?.contains(tabList), false)
+    assert.equal(heading.parentElement?.contains(tabList), true)
     assert.equal(header.contains(tabList), true)
     // 工具栏在 DOM 上位于标题之后。
     assert.ok(
@@ -183,36 +181,30 @@ describe('channel page header actions', () => {
       role: ROLE.SUPER_ADMIN,
     })
 
-    // 定价面板的子页签上提到页面页签行，与「创建 / 渠道」并列。上游价格
-    // 已拆成独立页面（/admin/upstream-prices），不再占这里的页签。
+    // 渠道页保留「创建 / 渠道 / 工具价格」；模型定价已迁移到别名页，
+    // 上游价格也早已拆成独立页面（/admin/upstream-prices）。
     // 创建页签同时挂窄屏/宽屏两个文案，textContent 会把两者拼起来。
     assert.deepEqual(pageTabLabels(host), [
       'CreateCreate Channel',
       'Channels',
-      'Pricing',
       'Tool prices',
     ])
 
-    const tabTriggers = [
-      ...host.querySelectorAll<HTMLButtonElement>(
-        '[data-slot="tabs-trigger"]'
-      ),
-    ]
-    const pricingTab = tabTriggers.find(
-      (tab) => tab.textContent?.trim() === 'Pricing'
-    )
-    assert.ok(pricingTab, 'expected the pricing tab to render')
+    const toolPricesTab = [
+      ...host.querySelectorAll<HTMLButtonElement>('header [role="tab"]'),
+    ].find((tab) => tab.textContent?.trim() === 'Tool prices')
+    assert.ok(toolPricesTab, 'expected the tool prices tab to render')
     assert.equal(
-      pricingTab.getAttribute('aria-selected'),
+      toolPricesTab.getAttribute('aria-selected'),
       'false',
-      'pricing is not the default tab'
+      'tool prices is not the default tab'
     )
 
-    await act(async () => pricingTab.click())
-    assert.equal(pricingTab.getAttribute('aria-selected'), 'true')
+    await act(async () => toolPricesTab.click())
+    assert.equal(toolPricesTab.getAttribute('aria-selected'), 'true')
   })
 
-  test('keeps the tab row under the title row', async () => {
+  test('keeps the tabs in the title row', async () => {
     const host = await renderChannelsPage({
       id: 1,
       username: 'root',
@@ -221,16 +213,11 @@ describe('channel page header actions', () => {
 
     const title = host.querySelector('h1')
     assert.ok(title, 'expected the page title to render')
-    const tabList = host.querySelector('[data-slot="tabs-list"]')
+    const tabList = host.querySelector('header [role="tab"]')
     assert.ok(tabList, 'expected the page tab bar to render')
 
-    // 页签单独一行，排在标题行之后；标题行只放标题与当前页签的操作。
-    assert.equal(title.parentElement?.contains(tabList), false)
-    assert.ok(
-      title.compareDocumentPosition(tabList) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    )
-    assert.equal(tabList.parentElement?.className.includes('w-full'), true)
+    // 页签与标题同排，不再单独占一行。
+    assert.equal(title.parentElement?.contains(tabList), true)
   })
 
   test('hides the pricing tabs without the system settings permission', async () => {
@@ -241,8 +228,7 @@ describe('channel page header actions', () => {
       permissions: { admin_permissions: {} },
     })
 
-    // 定价读写 /api/option，后端要 system.settings；没权限就不该看到入口，
-    // 也不该为多出来的三个页签留下空格。
+    // 工具价格读写 /api/option，后端要 system.settings；没权限就不该看到入口。
     assert.deepEqual(pageTabLabels(host), ['CreateCreate Channel', 'Channels'])
   })
 
@@ -255,7 +241,7 @@ describe('channel page header actions', () => {
     const trigger = getActionsTrigger(host)
 
     const createTab = host.querySelector<HTMLButtonElement>(
-      'header [data-slot="tabs-trigger"]'
+      'header [role="tab"]'
     )
     assert.ok(createTab, 'expected the create tab trigger to render')
     assert.equal(createTab.textContent?.includes('Create'), true)
