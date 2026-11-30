@@ -52,7 +52,11 @@ func setupModelListControllerTestDB(t *testing.T) *gorm.DB {
 	// ChannelModelRoute is part of the channel lifecycle: create/edit/delete resync
 	// the channel's route rows in the same transaction, because selection now reads
 	// route units rather than abilities. ChannelModelRouting is cleared on delete.
-	require.NoError(t, db.AutoMigrate(&identity.User{}, &channel.Channel{}, &channel.Ability{}, &channel.ChannelModelRoute{}, &channel.ChannelModelRouting{}, &channel.Model{}, &channel.Vendor{}, &channel.GatewayConfigRevision{}, &channel.GatewayConfigOutbox{}))
+	// The alias tables are part of that same lifecycle: a delete drops the channel's
+	// alias members and route pricing before replaying abilities, and an ability
+	// rebuild consults the durable disable rows. Production always has them because
+	// the domain registers them for AutoMigrate, so the fixture must too.
+	require.NoError(t, db.AutoMigrate(&identity.User{}, &channel.Channel{}, &channel.Ability{}, &channel.ChannelModelRoute{}, &channel.ChannelModelRouting{}, &channel.Model{}, &channel.Vendor{}, &channel.ModelAliasProfile{}, &channel.ModelAliasRouteLayer{}, &channel.ModelAliasRouteMember{}, &channel.ModelAliasRoutePricing{}, &channel.ChannelModelDisabled{}, &channel.GatewayConfigRevision{}, &channel.GatewayConfigOutbox{}))
 	require.NoError(t, channel.InitializeGatewayConfigRevision())
 
 	t.Cleanup(func() {
@@ -295,6 +299,16 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 		{Group: "default", Model: "zz-tiered-empty-expr-model", ChannelId: 1, Enabled: true},
 		{Group: "default", Model: "zz-tiered-missing-expr-model", ChannelId: 1, Enabled: true},
 		{Group: "default", Model: "zz-unpriced-model", ChannelId: 1, Enabled: true},
+	}).Error)
+	// The plaza only lists aliases that have a profile: without one the model is
+	// unroutable through the alias selector and pricing drops it from the map.
+	// Seed every model so the assertions below observe the billing rules rather
+	// than a missing profile.
+	require.NoError(t, db.Create(&[]channel.ModelAliasProfile{
+		{Alias: "zz-tiered-visible-model", VisibleGroups: "default"},
+		{Alias: "zz-tiered-empty-expr-model", VisibleGroups: "default"},
+		{Alias: "zz-tiered-missing-expr-model", VisibleGroups: "default"},
+		{Alias: "zz-unpriced-model", VisibleGroups: "default"},
 	}).Error)
 
 	ctx, recorder := fiberadapter.NewSyntheticContext(httptest.NewRequest(http.MethodGet, "/v1/models", nil))

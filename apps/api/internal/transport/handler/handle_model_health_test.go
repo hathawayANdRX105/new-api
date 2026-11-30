@@ -29,10 +29,13 @@ func withChannelModelHealthControllerDB(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))), &gorm.Config{})
 	require.NoError(t, err)
 	// RecoverUnit restores the model into the routable set, so the routing
-	// tables and the gateway revision machinery must exist too.
+	// tables and the gateway revision machinery must exist too. Recovery also
+	// clears the durable channel_model_disabled row that survives ability
+	// rebuilds, so that table belongs to the fixture as it does in production.
 	require.NoError(t, db.AutoMigrate(
 		&channelpkg.ChannelModelHealth{},
 		&channelpkg.Channel{}, &channelpkg.Ability{}, &channelpkg.ChannelModelRoute{},
+		&channelpkg.ChannelModelDisabled{},
 		&channelpkg.GatewayConfigRevision{}, &channelpkg.GatewayConfigOutbox{},
 	))
 	dbx.DB = db

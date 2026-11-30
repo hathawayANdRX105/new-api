@@ -161,7 +161,6 @@ export function TagBatchEditDialog({
   const handleClose = () => {
     setNewTag('')
     setModels('')
-    setModelMapping('')
     setGroups([])
     onOpenChange(false)
   }

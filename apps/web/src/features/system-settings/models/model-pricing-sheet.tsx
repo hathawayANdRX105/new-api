@@ -408,8 +408,8 @@ export const ModelPricingEditorPanel = forwardRef<
     }
   }
 
-  const handleActiveMethodChange = (value: string) => {
-    if (!isPricingMode(value)) return
+  const handleActiveMethodChange = (value: string | null) => {
+    if (!value || !isPricingMode(value)) return
     setActiveMethod(value)
     if (value === 'tiered_expr' && !billingExpr) {
       setBillingExpr('tier("base", p * 0 + c * 0)')

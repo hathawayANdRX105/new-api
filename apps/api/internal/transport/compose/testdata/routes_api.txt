@@ -37,6 +37,9 @@ GET /api/channel/
 GET /api/channel/:id
 GET /api/channel/:id/codex/usage
 GET /api/channel/:id/codex/usage/reset-credits
+GET /api/channel/alias_routes/
+GET /api/channel/alias_routes/:alias
+GET /api/channel/alias_routes/:alias/meta
 GET /api/channel/fetch_models/:id
 GET /api/channel/health
 GET /api/channel/model_routing
@@ -46,7 +49,6 @@ GET /api/channel/ollama/version/:id
 GET /api/channel/ops
 GET /api/channel/probe/overview
 GET /api/channel/request_stats
-GET /api/channel/route_unit/
 GET /api/channel/route_unit/aliases
 GET /api/channel/route_unit/context
 GET /api/channel/route_unit/dispatch_policy
@@ -187,6 +189,8 @@ POST /api/channel/:id/codex/refresh
 POST /api/channel/:id/codex/usage/reset
 POST /api/channel/:id/key
 POST /api/channel/:id/status
+POST /api/channel/alias_routes/
+POST /api/channel/alias_routes/sync
 POST /api/channel/batch
 POST /api/channel/batch/tag
 POST /api/channel/copy/:id
@@ -311,6 +315,8 @@ POST /api/waffo-pancake/webhook/:env
 POST /api/waffo/webhook
 POST /api/wallpaper/refresh
 PUT /api/channel/
+PUT /api/channel/alias_routes/:alias
+PUT /api/channel/alias_routes/:alias/meta
 PUT /api/channel/model_routing
 PUT /api/channel/probe/policy
 PUT /api/channel/probe/settings

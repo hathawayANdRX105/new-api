@@ -44,7 +44,12 @@ func setupRelayAttemptDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	dbx.DB = db
 	dbx.LogDB = db
-	require.NoError(t, db.AutoMigrate(&catalog.Channel{}, &catalog.ChannelModelRoute{}))
+	// Route-unit resolution now reads the alias route tree, so the alias tables
+	// belong to this fixture exactly as they do in production. The legacy
+	// ChannelModelRoute rows stay because a real database carries both.
+	require.NoError(t, db.AutoMigrate(&catalog.Channel{}, &catalog.ChannelModelRoute{},
+		&catalog.ModelAliasProfile{}, &catalog.ModelAliasRouteLayer{},
+		&catalog.ModelAliasRouteMember{}, &catalog.ModelAliasRoutePricing{}))
 
 	t.Cleanup(func() {
 		dbx.DB = previousDB
@@ -166,6 +171,18 @@ func TestGetChannelResolvesRouteForSpecificChannelReplay(t *testing.T) {
 		Id: 5, PublicModelAlias: alias, ChannelId: channelID,
 		KeyIndex: 0, UpstreamModel: alias, StaticWeight: 100, Enabled: true,
 	}).Error)
+	// Selection resolves the route unit from the alias tree, not the shadow
+	// ChannelModelRoute row: seed the all-layer member the replay must find.
+	require.NoError(t, db.Create(&catalog.ModelAliasProfile{
+		Alias: alias, VisibleGroups: group,
+	}).Error)
+	layer := catalog.ModelAliasRouteLayer{Alias: alias, Kind: "all", Enabled: true}
+	require.NoError(t, db.Create(&layer).Error)
+	member := catalog.ModelAliasRouteMember{
+		LayerId: layer.Id, ChannelId: channelID, KeyIndex: 0,
+		UpstreamModel: alias, Enabled: true,
+	}
+	require.NoError(t, db.Create(&member).Error)
 
 	ctx, _ := fiberadapter.NewSyntheticContext(
 		httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
@@ -177,7 +194,7 @@ func TestGetChannelResolvesRouteForSpecificChannelReplay(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.NotNil(t, route)
 	assert.Equal(t, channelID, route.ChannelId)
-	assert.Equal(t, 5, route.RouteId, "the replay must still resolve its route unit")
+	assert.Equal(t, member.Id, route.RouteId, "the replay must resolve the alias route member")
 }
 
 // TestAttemptTTFTMsIsScopedToTheAttempt is the regression gate for the TTFT

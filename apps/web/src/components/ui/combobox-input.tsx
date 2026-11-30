@@ -66,7 +66,7 @@ export function ComboboxInput({
   const [listMaxHeight, setListMaxHeight] = React.useState(LIST_MAX_HEIGHT)
   const containerRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
-  const listRef = React.useRef<HTMLDivElement>(null)
+  const listRef = React.useRef<HTMLUListElement>(null)
   const pointerFocusRef = React.useRef(false)
 
   // The dropdown is portalled so it is not clipped by an ancestor scroll
@@ -269,7 +269,6 @@ export function ComboboxInput({
       {showDropdown &&
         createPortal(
           <div
-            ref={listRef}
             data-slot='combobox-content'
             style={dropdownStyle}
             className='bg-[var(--float-surface)] text-popover-foreground z-100 rounded-md border shadow-md'

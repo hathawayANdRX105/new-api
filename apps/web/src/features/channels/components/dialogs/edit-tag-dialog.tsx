@@ -24,7 +24,6 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
-import { JsonCodeEditor } from '@/components/json-code-editor'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -96,7 +95,6 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   useEffect(() => {
     if (open && currentTag) {
       setNewTag(currentTag)
-      setModelMapping('')
       setSelectedGroups([])
       setCustomModel('')
 
