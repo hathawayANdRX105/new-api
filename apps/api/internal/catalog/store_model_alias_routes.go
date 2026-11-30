@@ -1147,6 +1147,8 @@ func ensureAliasRoutesForChannelRows(tx *gorm.DB, channelID int) ([]string, erro
 		}
 		layerByAlias[alias] = layer
 	}
+	defaultPriority := int64(100)
+	defaultWeight := 100
 	for _, route := range routes {
 		alias := strings.TrimSpace(route.PublicModelAlias)
 		if alias == "" {
@@ -1154,7 +1156,8 @@ func ensureAliasRoutesForChannelRows(tx *gorm.DB, channelID int) ([]string, erro
 		}
 		member := ModelAliasRouteMember{
 			LayerId: layerByAlias[alias].Id, ChannelId: route.ChannelId, KeyIndex: route.KeyIndex,
-			UpstreamModel: route.UpstreamModel, Enabled: route.Enabled, SortOrder: route.Id,
+			UpstreamModel: route.UpstreamModel, Priority: &defaultPriority, Weight: &defaultWeight,
+			Enabled: route.Enabled, SortOrder: route.Id,
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&member).Error; err != nil {
 			return nil, err

@@ -26,6 +26,7 @@ func init() {
 		MigrateChannelModelMappingsToAliasRoutes,
 		MigrateAliasVisibleGroupsFromMembers,
 		MigrateAliasMemberDisabledState,
+		MigrateAliasMemberDefaults,
 		InitializeGatewayConfigRevision,
 	)
 }

@@ -128,6 +128,37 @@ func MigrateAliasVisibleGroupsFromMembers() error {
 	})
 }
 
+// MigrateAliasMemberDefaults fills the routing defaults every member is expected
+// to carry: priority 100 and weight 100. Auto-provisioned and legacy rows can
+// arrive with NULL (inherit channel defaults); the alias editor and the
+// selector treat NULL and 100 identically, but explicit values make the admin
+// view and the routing audit unambiguous.
+func MigrateAliasMemberDefaults() error {
+	return dbx.DB.Transaction(func(tx *gorm.DB) error {
+		var marker ModelAliasRouteMigrationMarker
+		err := tx.Where("id = ?", 5).Take(&marker).Error
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		priority := tx.Model(&ModelAliasRouteMember{}).Where("priority IS NULL").Update("priority", int64(100))
+		if priority.Error != nil {
+			return priority.Error
+		}
+		weight := tx.Model(&ModelAliasRouteMember{}).Where("weight IS NULL").Update("weight", 100)
+		if weight.Error != nil {
+			return weight.Error
+		}
+		common.SysLog(fmt.Sprintf(
+			"alias member defaults migration: %d priority rows, %d weight rows set to 100",
+			priority.RowsAffected, weight.RowsAffected))
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).
+			Create(&ModelAliasRouteMigrationMarker{Id: 5, AppliedAt: time.Now().Unix()}).Error
+	})
+}
+
 // MigrateAliasMemberDisabledState carries the per-route disabled flag into the
 // durable per-(channel, alias) table and the alias member rows. A route row
 // that said enabled=false recorded a decision — an operator disable or a model
