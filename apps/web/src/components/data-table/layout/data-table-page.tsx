@@ -204,7 +204,9 @@ export type DataTablePageProps<TData> = {
 
   /**
    * Render pagination via `PageFooterPortal` (sticks to page footer).
-   * Defaults to `true`. Set `false` to render inline below the table.
+   * Defaults to `true`. Set `false` to render inline below the table; on
+   * mobile the pagination is rendered inside the scrollable list instead,
+   * above the bottom clearance reserved for a floating filter dock.
    */
   paginationInFooter?: boolean
 
@@ -329,8 +331,16 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
   ) : undefined
 
   const toolbarNode = renderToolbar(props, viewToggle)
-  const mobileNode = renderMobile(props, showMobile, cardViewActive, viewMode)
+  const mobilePaginationInScroll =
+    showMobile && props.paginationInFooter === false
   const paginationNode = renderPagination(props)
+  const mobileNode = renderMobile(
+    props,
+    showMobile,
+    cardViewActive,
+    viewMode,
+    mobilePaginationInScroll ? paginationNode : null
+  )
   const paginationInsideCard =
     props.paginationInFooter === false &&
     props.fixedHeight !== false &&
@@ -365,7 +375,7 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
           handle its own visibility, we just gate it to non-mobile. */}
       {!showMobile && props.bulkActions}
 
-      {paginationInsideCard ? null : paginationNode}
+      {paginationInsideCard || mobilePaginationInScroll ? null : paginationNode}
     </>
   )
 }
@@ -405,7 +415,7 @@ function renderPagination<TData>(
   return props.paginationInFooter !== false ? (
     <PageFooterPortal>{pagination}</PageFooterPortal>
   ) : (
-    <div className='pt-2 pr-14'>{pagination}</div>
+    <div className='pt-2 pr-2 sm:pr-14'>{pagination}</div>
   )
 }
 
@@ -413,7 +423,8 @@ function renderMobile<TData>(
   props: DataTablePageProps<TData>,
   showMobile: boolean,
   cardViewActive: boolean,
-  viewMode: DataTableViewMode
+  viewMode: DataTableViewMode,
+  pagination?: React.ReactNode
 ): React.ReactNode {
   if (!showMobile) {
     return null
@@ -486,7 +497,19 @@ function renderMobile<TData>(
     }
   }
 
-  return <div className='min-h-0 flex-1 overflow-y-auto'>{mobileContent}</div>
+  return (
+    <div
+      className={cn(
+        'min-h-0 flex-1 overflow-y-auto',
+        // Space for a floating mobile filter dock; the dock owns the value so
+        // this shared primitive does not encode feature geometry.
+        pagination && 'pb-[var(--mobile-list-clearance,4rem)]',
+      )}
+    >
+      {mobileContent}
+      {pagination}
+    </div>
+  )
 }
 
 function renderDesktop<TData>(

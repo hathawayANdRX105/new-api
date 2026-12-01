@@ -1,36 +1,36 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Trash2 } from 'lucide-react'
 
-import { IconPicker } from '@/components/icon-picker'
-import { JsonEditor } from '@/components/json-editor'
-import { TagInput } from '@/components/tag-input'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { ComboboxInput } from '@/components/ui/combobox-input'
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getChannels } from '@/features/channels/api'
 import type { Channel } from '@/features/channels/types'
 import { getVendors } from '@/features/models/api'
 import type { Vendor } from '@/features/models/types'
-import { ENDPOINT_TEMPLATES } from '@/features/models/constants'
 import { getGroups } from '@/features/users/api'
 import { useSystemOptions } from '../hooks/use-system-options'
 import { useUpdateOption } from '../hooks/use-update-option'
@@ -44,22 +44,26 @@ import {
   type AliasRouteDetail,
   type AliasRouteLayerDetail,
   type AliasRouteMemberDetail,
-  type AliasRouteMetaInput,
 } from './api-alias-routes'
+import { AliasBasicTab } from './alias-basic-tab'
 import { AliasRouteMemberDialog } from './alias-route-member-dialog'
+import {
+  EMPTY_ALIAS_META,
+  toAliasMetaDraft,
+  toAliasMetaInput,
+  type AliasMetaDraft,
+} from './alias-route-meta'
+import { AliasPricingEditorDialog } from './alias-pricing-editor-dialog'
+import { AliasPricingOverridePicker } from './alias-pricing-override-picker'
+import { AliasRoutingTab } from './alias-routing-tab'
+import type { MemberDraft } from './alias-routing-pricing'
 import {
   buildAliasPricingUpdates,
   readAliasPricingData,
 } from './alias-pricing-options'
-import {
-  ModelPricingEditorPanel,
-  type ModelPricingEditorPanelHandle,
-} from './model-pricing-sheet'
-import {
-  getModeLabel,
-  getPriceSummary,
-  type ModelPricingSnapshot,
-} from './model-pricing-snapshots'
+import type { ModelRatioData } from './model-pricing-core'
+import type { ModelPricingEditorPanelHandle } from './model-pricing-sheet'
+import type { ModelPricingSnapshot } from './model-pricing-snapshots'
 
 type AliasRouteDialogProps = {
   open: boolean
@@ -71,185 +75,6 @@ type AliasRouteDialogProps = {
 type MemberEditorState = {
   layerId: number
   member: AliasRouteMemberDetail
-}
-
-type MemberDraft = {
-  channelId: string
-  model: string
-}
-
-type MetaDraft = {
-  description: string
-  icon: string
-  tags: string
-  vendorId: string
-  endpoints: string
-  enabled: boolean
-}
-
-const EMPTY_META: MetaDraft = {
-  description: '',
-  icon: '',
-  tags: '',
-  vendorId: '0',
-  endpoints: '',
-  enabled: true,
-}
-
-function toMetaDraft(meta: AliasRouteMetaInput | null): MetaDraft {
-  if (!meta) return EMPTY_META
-  return {
-    description: meta.description ?? '',
-    icon: meta.icon ?? '',
-    tags: meta.tags ?? '',
-    vendorId: String(meta.vendor_id ?? 0),
-    endpoints: meta.endpoints ?? '',
-    enabled: meta.status === 1,
-  }
-}
-
-function toMetaInput(meta: MetaDraft): AliasRouteMetaInput {
-  return {
-    description: meta.description.trim(),
-    icon: meta.icon.trim(),
-    tags: meta.tags.trim(),
-    vendor_id: Number(meta.vendorId) || 0,
-    endpoints: meta.endpoints.trim(),
-    status: meta.enabled ? 1 : 0,
-  }
-}
-
-function ContextRangeFields({
-  min,
-  max,
-  ariaMin,
-  ariaMax,
-  onCommit,
-}: {
-  min: number | null
-  max: number | null
-  ariaMin: string
-  ariaMax: string
-  onCommit: (min: number, max: number | null) => void
-}) {
-  const [draftMin, setDraftMin] = useState(min == null ? '' : String(min))
-  const [draftMax, setDraftMax] = useState(max == null ? '' : String(max))
-
-  useEffect(() => {
-    setDraftMin(min == null ? '' : String(min))
-    setDraftMax(max == null ? '' : String(max))
-  }, [min, max])
-
-  const commit = () => {
-    const nextMin = Math.max(0, Number(draftMin) || 0)
-    const trimmedMax = draftMax.trim()
-    const nextMax = trimmedMax === '' ? null : Math.max(0, Number(trimmedMax) || 0)
-    setDraftMin(String(nextMin))
-    setDraftMax(nextMax == null ? '' : String(nextMax))
-    if (nextMin !== (min ?? 0) || nextMax !== max) onCommit(nextMin, nextMax)
-  }
-
-  const commitOnEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') event.currentTarget.blur()
-  }
-
-  return (
-    <>
-      <Input
-        type='number'
-        min={0}
-        value={draftMin}
-        aria-label={ariaMin}
-        onChange={(event) => setDraftMin(event.target.value)}
-        onBlur={commit}
-        onKeyDown={commitOnEnter}
-        className='h-8 w-20 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none'
-      />
-      <span className='text-muted-foreground text-xs'>–</span>
-      <Input
-        type='number'
-        min={0}
-        value={draftMax}
-        placeholder='∞'
-        aria-label={ariaMax}
-        onChange={(event) => setDraftMax(event.target.value)}
-        onBlur={commit}
-        onKeyDown={commitOnEnter}
-        className='h-8 w-20 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none'
-      />
-    </>
-  )
-}
-
-function RoutingValueInput({
-  value,
-  fallback,
-  ariaLabel,
-  max,
-  onCommit,
-}: {
-  value: number | null
-  fallback: number
-  ariaLabel: string
-  max: number
-  onCommit: (value: number | null) => void
-}) {
-  const [draft, setDraft] = useState(value == null ? '' : String(value))
-
-  useEffect(() => {
-    setDraft(value == null ? '' : String(value))
-  }, [value])
-
-  const commit = () => {
-    const trimmed = draft.trim()
-    const next = trimmed === '' ? null : Math.min(max, Math.max(0, Number(trimmed) || 0))
-    setDraft(next == null ? '' : String(next))
-    onCommit(next)
-  }
-
-  return (
-    <Input
-      type='number'
-      min={0}
-      max={max}
-      value={draft}
-      placeholder={String(fallback)}
-      aria-label={ariaLabel}
-      title={ariaLabel}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur()
-      }}
-      className='h-7 w-16 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none'
-    />
-  )
-}
-
-function toMemberPricingSnapshot(
-  member: AliasRouteMemberDetail,
-  fallback: ModelPricingSnapshot,
-): ModelPricingSnapshot {
-  const pricing = member.pricing
-  if (!pricing) return fallback
-  return {
-    name: fallback.name,
-    price: pricing.price ? String(pricing.price) : '',
-    ratio: pricing.ratio ? String(pricing.ratio) : '',
-    cacheRatio: pricing.cache_ratio == null ? '' : String(pricing.cache_ratio),
-    createCacheRatio:
-      pricing.create_cache_ratio == null ? '' : String(pricing.create_cache_ratio),
-    completionRatio: pricing.completion_ratio ? String(pricing.completion_ratio) : '',
-    imageRatio: pricing.image_ratio == null ? '' : String(pricing.image_ratio),
-    audioRatio: pricing.audio_ratio == null ? '' : String(pricing.audio_ratio),
-    audioCompletionRatio:
-      pricing.audio_completion_ratio == null ? '' : String(pricing.audio_completion_ratio),
-    billingMode: pricing.billing_mode,
-    billingExpr: pricing.billing_expr,
-    billingContextTier: pricing.billing_context_tier,
-    billingContextTierPerCall: pricing.billing_context_tier_per_call,
-    hasConflict: false,
-  }
 }
 
 function toConfig(detail: AliasRouteDetail): AliasRouteConfig {
@@ -285,7 +110,8 @@ function toConfig(detail: AliasRouteDetail): AliasRouteConfig {
               audio_completion_ratio: member.pricing.audio_completion_ratio,
               billing_expr: member.pricing.billing_expr,
               billing_context_tier: member.pricing.billing_context_tier,
-              billing_context_tier_per_call: member.pricing.billing_context_tier_per_call,
+              billing_context_tier_per_call:
+                member.pricing.billing_context_tier_per_call,
             }
           : null,
       })),
@@ -293,6 +119,11 @@ function toConfig(detail: AliasRouteDetail): AliasRouteConfig {
   }
 }
 
+/**
+ * Alias editor shell: loads the alias, channels, groups, vendors and metadata,
+ * owns the mutable draft, and saves routing config + metadata + pricing. The
+ * tab bodies and the nested dialogs live in their own components.
+ */
 export function AliasRouteDialog({
   open,
   onOpenChange,
@@ -304,7 +135,7 @@ export function AliasRouteDialog({
   const [channels, setChannels] = useState<Channel[]>([])
   const [groups, setGroups] = useState<string[]>([])
   const [vendors, setVendors] = useState<Vendor[]>([])
-  const [meta, setMeta] = useState<MetaDraft>(EMPTY_META)
+  const [meta, setMeta] = useState<AliasMetaDraft>(EMPTY_ALIAS_META)
   const metaTags = useMemo(
     () =>
       meta.tags
@@ -315,22 +146,27 @@ export function AliasRouteDialog({
   )
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [memberEditor, setMemberEditor] = useState<MemberEditorState | null>(null)
-  const [memberDraft, setMemberDraft] = useState<Record<number, MemberDraft>>({})
-  const [routeKind, setRouteKind] = useState<'all' | 'range'>('all')
-  const [tab, setTab] = useState<'basic' | 'pricing' | 'routing'>('basic')
+  const [memberEditor, setMemberEditor] = useState<MemberEditorState | null>(
+    null,
+  )
+  const [tab, setTab] = useState<'basic' | 'routing'>('basic')
+  const [overridePickerOpen, setOverridePickerOpen] = useState(false)
+  const [pricingEditorOpen, setPricingEditorOpen] = useState(false)
+  const [aliasPricingDraft, setAliasPricingDraft] =
+    useState<ModelRatioData | null>(null)
   const pricingRef = useRef<ModelPricingEditorPanelHandle>(null)
   const systemOptionsQuery = useSystemOptions()
-  const updateOption = useUpdateOption()
+  const updateOption = useUpdateOption({ silent: true })
   const pricingOptions = systemOptionsQuery.data?.data ?? []
   const aliasPricingData = useMemo(
     () =>
-      detail
+      aliasPricingDraft ??
+      (detail
         ? readAliasPricingData(pricingOptions, detail.alias)
-        : { name: alias || '' },
-    [detail, pricingOptions, alias],
+        : { name: alias || '' }),
+    [aliasPricingDraft, detail, pricingOptions, alias],
   )
-  const pricingSnapshot = useMemo(() => {
+  const pricingSnapshot = useMemo<ModelPricingSnapshot>(() => {
     const base = detail?.base_pricing
     return {
       name: aliasPricingData.name,
@@ -358,6 +194,29 @@ export function AliasRouteDialog({
       hasConflict: false,
     }
   }, [aliasPricingData, detail])
+
+  const pricingOverrides = useMemo(() => {
+    if (!detail) return []
+    return detail.layers.flatMap((layer) =>
+      layer.members
+        .filter((member) => member.pricing)
+        .map((member) => ({ layer, member })),
+    )
+  }, [detail])
+
+  const overrideCandidates = useMemo(() => {
+    if (!detail) return []
+    return detail.layers.flatMap((layer) =>
+      layer.members
+        .filter((member) => !member.pricing)
+        .map((member) => ({ layer, member })),
+    )
+  }, [detail])
+
+  const layerLabel = (layer: AliasRouteLayerDetail) =>
+    layer.kind === 'all'
+      ? t('All contexts')
+      : `${layer.context_min ?? 0} – ${layer.context_max ?? '∞'}`
 
   const rangeErrors = useMemo(() => {
     const errors = new Map<number, string>()
@@ -388,6 +247,7 @@ export function AliasRouteDialog({
     let cancelled = false
     setLoading(true)
     setDetail(null)
+    setAliasPricingDraft(null)
     Promise.all([
       getAliasRoute(alias),
       getChannels({ p: 1, page_size: 1000 }),
@@ -395,33 +255,41 @@ export function AliasRouteDialog({
       getAliasRouteMeta(alias),
       getVendors({ page_size: 1000 }),
     ])
-      .then(([routeDetail, channelResponse, groupResponse, metaResponse, vendorResponse]) => {
-        if (cancelled) return
-        setDetail(
-          routeDetail.layers.some((layer) => layer.kind === 'range')
-            ? routeDetail
-            : {
-                ...routeDetail,
-                layers: [
-                  ...routeDetail.layers,
-                  {
-                    id: -Date.now(),
-                    alias: routeDetail.alias,
-                    kind: 'range',
-                    context_min: 0,
-                    context_max: null,
-                    enabled: true,
-                    sort_order: routeDetail.layers.length,
-                    members: [],
-                  },
-                ],
-              },
-        )
-        setChannels(channelResponse.data?.items ?? [])
-        setGroups(groupResponse.data ?? [])
-        setMeta(toMetaDraft(metaResponse))
-        setVendors(vendorResponse.data?.items ?? [])
-      })
+      .then(
+        ([
+          routeDetail,
+          channelResponse,
+          groupResponse,
+          metaResponse,
+          vendorResponse,
+        ]) => {
+          if (cancelled) return
+          setDetail(
+            routeDetail.layers.some((layer) => layer.kind === 'range')
+              ? routeDetail
+              : {
+                  ...routeDetail,
+                  layers: [
+                    ...routeDetail.layers,
+                    {
+                      id: -Date.now(),
+                      alias: routeDetail.alias,
+                      kind: 'range',
+                      context_min: 0,
+                      context_max: null,
+                      enabled: true,
+                      sort_order: routeDetail.layers.length,
+                      members: [],
+                    },
+                  ],
+                },
+          )
+          setChannels(channelResponse.data?.items ?? [])
+          setGroups(groupResponse.data ?? [])
+          setMeta(toAliasMetaDraft(metaResponse))
+          setVendors(vendorResponse.data?.items ?? [])
+        },
+      )
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
@@ -430,7 +298,10 @@ export function AliasRouteDialog({
     }
   }, [open, alias])
 
-  const updateLayer = (layerId: number, patch: Partial<AliasRouteLayerDetail>) => {
+  const updateLayer = (
+    layerId: number,
+    patch: Partial<AliasRouteLayerDetail>,
+  ) => {
     setDetail((previous) =>
       previous
         ? {
@@ -469,10 +340,9 @@ export function AliasRouteDialog({
     )
   }
 
-  const addMemberFromDraft = (layerId: number) => {
+  const addMember = (layerId: number, draft: MemberDraft) => {
     if (!detail) return
-    const draft = memberDraft[layerId]
-    if (!draft?.channelId || !draft.model.trim()) return
+    if (!draft.channelId || !draft.model.trim()) return
     const channel = channels.find((item) => item.id === Number(draft.channelId))
     if (!channel) return
     const member: AliasRouteMemberDetail = {
@@ -496,10 +366,11 @@ export function AliasRouteDialog({
     setDetail({
       ...detail,
       layers: detail.layers.map((layer) =>
-        layer.id === layerId ? { ...layer, members: [...layer.members, member] } : layer,
+        layer.id === layerId
+          ? { ...layer, members: [...layer.members, member] }
+          : layer,
       ),
     })
-    setMemberDraft((previous) => ({ ...previous, [layerId]: { channelId: '', model: '' } }))
   }
 
   const removeMember = (layerId: number, memberId: number) => {
@@ -509,7 +380,12 @@ export function AliasRouteDialog({
             ...previous,
             layers: previous.layers.map((layer) =>
               layer.id === layerId
-                ? { ...layer, members: layer.members.filter((member) => member.id !== memberId) }
+                ? {
+                    ...layer,
+                    members: layer.members.filter(
+                      (member) => member.id !== memberId,
+                    ),
+                  }
                 : layer,
             ),
           }
@@ -554,15 +430,24 @@ export function AliasRouteDialog({
     })
   }
 
+  const commitPricingDraft = async () => {
+    const data = await pricingRef.current?.commitDraft()
+    if (!data) return
+    setAliasPricingDraft(data)
+    setPricingEditorOpen(false)
+  }
+
   const save = async () => {
     if (!detail) return
     setSaving(true)
     try {
-      const pricingData = await pricingRef.current?.commitDraft()
-      if (!pricingData) return
+      const pricingData = aliasPricingData
       await saveAliasRoute(toConfig(detail))
-      await saveAliasRouteMeta(detail.alias, toMetaInput(meta))
-      for (const update of buildAliasPricingUpdates(pricingOptions, pricingData)) {
+      await saveAliasRouteMeta(detail.alias, toAliasMetaInput(meta))
+      for (const update of buildAliasPricingUpdates(
+        pricingOptions,
+        pricingData,
+      )) {
         await updateOption.mutateAsync(update)
       }
       await systemOptionsQuery.refetch()
@@ -573,6 +458,57 @@ export function AliasRouteDialog({
     }
   }
 
+  const renderDialogBody = () => {
+    if (loading) {
+      return (
+        <div className='text-muted-foreground py-10 text-center text-sm'>
+          {t('Loading')}…
+        </div>
+      )
+    }
+    if (detail === null) return null
+    return (
+      <div className='space-y-6 py-2'>
+        {tab === 'basic' && (
+          <AliasBasicTab
+            alias={detail.alias}
+            meta={meta}
+            metaTags={metaTags}
+            vendors={vendors}
+            onChange={(patch) =>
+              setMeta((previous) => ({ ...previous, ...patch }))
+            }
+          />
+        )}
+        {tab === 'routing' && (
+          <AliasRoutingTab
+            detail={detail}
+            channels={channels}
+            groups={groups}
+            pricingSnapshot={pricingSnapshot}
+            pricingOverrides={pricingOverrides}
+            rangeErrors={rangeErrors}
+            onOpenPricingEditor={() => setPricingEditorOpen(true)}
+            onAddOverride={() => setOverridePickerOpen(true)}
+            onEditMemberPricing={(layerId, member) =>
+              setMemberEditor({ layerId, member })
+            }
+            onClearMemberPricing={(layerId, memberId) =>
+              updateMember(layerId, memberId, { pricing: null })
+            }
+            onToggleGroup={toggleGroup}
+            onUpdateLayer={updateLayer}
+            onRemoveLayer={removeLayer}
+            onUpdateMember={updateMember}
+            onRemoveMember={removeMember}
+            onAddMember={addMember}
+            onAddLayer={addLayer}
+          />
+        )}
+      </div>
+    )
+  }
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -580,421 +516,43 @@ export function AliasRouteDialog({
           showCloseButton={false}
           headerActions={
             <>
-              <Button type='button' variant='outline' onClick={() => onOpenChange(false)}>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => onOpenChange(false)}
+              >
                 {t('Cancel')}
               </Button>
-              <Button type='button' onClick={() => void save()} disabled={saving || !detail}>
+              <Button
+                type='button'
+                onClick={() => void save()}
+                disabled={saving || !detail}
+              >
                 {t('Save')}
               </Button>
             </>
           }
-          className='max-h-[92svh] overflow-x-hidden overflow-y-auto rounded-lg sm:max-w-6xl'
+          className='flex max-h-[92dvh] flex-col gap-4 overflow-hidden rounded-lg max-sm:max-h-dvh max-sm:rounded-none sm:max-w-6xl'
         >
-          <DialogHeader className='flex-row flex-wrap items-center gap-4 pr-40'>
-            <DialogTitle>{alias || t('Alias')}</DialogTitle>
-            <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)}>
-              <TabsList>
-                <TabsTrigger value='basic'>{t('Basic Information')}</TabsTrigger>
-                <TabsTrigger value='pricing'>{t('Pricing')}</TabsTrigger>
-                <TabsTrigger value='routing'>{t('Routing')}</TabsTrigger>
+          <DialogHeader className='flex-row flex-wrap items-center gap-x-4 gap-y-2 pr-40 max-sm:min-w-0 max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:pr-0'>
+            <DialogTitle className='max-sm:min-w-0 max-sm:max-w-[calc(100vw_-_8.5rem)] max-sm:truncate'>
+              {alias || t('Alias')}
+            </DialogTitle>
+            <Tabs
+              value={tab}
+              onValueChange={(value) => setTab(value as typeof tab)}
+            >
+              <TabsList className='max-sm:max-w-[calc(100vw_-_4rem)] max-sm:overflow-x-auto max-sm:no-scrollbar'>
+                <TabsTrigger value='basic'>
+                  {t('Basic Information')}
+                </TabsTrigger>
+                <TabsTrigger value='routing'>{t('Mapping')}</TabsTrigger>
               </TabsList>
             </Tabs>
           </DialogHeader>
-
-          {loading ? (
-            <div className='text-muted-foreground py-10 text-center text-sm'>{t('Loading')}…</div>
-          ) : detail ? (
-            <div className='space-y-6 py-2'>
-              {tab === 'basic' && (
-<section className='space-y-4'>
-                <h3 className='text-sm font-semibold'>{t('Basic Information')}</h3>
-
-                <label className='block space-y-1.5'>
-                  <span className='text-sm font-medium'>{t('Alias')}</span>
-                  <Input value={detail.alias} disabled />
-                  <span className='text-muted-foreground block text-xs'>
-                    {t('The unique identifier for this model')}
-                  </span>
-                </label>
-
-                <div className='flex items-center justify-between rounded-lg border p-3'>
-                  <div>
-                    <div className='text-sm font-medium'>{t('Status')}</div>
-                    <div className='text-muted-foreground text-xs'>
-                      {meta.enabled ? t('Enabled') : t('Disabled')}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={meta.enabled}
-                    onCheckedChange={(checked) =>
-                      setMeta({ ...meta, enabled: checked })
-                    }
-                  />
-                </div>
-
-                <label className='block space-y-1.5'>
-                  <span className='text-sm font-medium'>{t('Description')}</span>
-                  <Textarea
-                    rows={3}
-                    placeholder={t('Describe this model...')}
-                    value={meta.description}
-                    onChange={(event) =>
-                      setMeta({ ...meta, description: event.target.value })
-                    }
-                  />
-                </label>
-
-                <div className='space-y-1.5'>
-                  <span className='text-sm font-medium'>{t('Icon')}</span>
-                  <IconPicker
-                    value={meta.icon}
-                    onChange={(value) => setMeta({ ...meta, icon: value })}
-                  />
-                  <p className='text-muted-foreground text-xs'>
-                    {t('@lobehub/icons key')}
-                  </p>
-                </div>
-
-                <div className='space-y-1.5'>
-                  <span className='text-sm font-medium'>{t('Vendor')}</span>
-                  <Select
-                    value={meta.vendorId}
-                    items={[
-                      { value: '0', label: t('None') },
-                      ...vendors.map((vendor) => ({
-                        value: String(vendor.id),
-                        label: vendor.name,
-                      })),
-                    ]}
-                    onValueChange={(value) =>
-                      setMeta({ ...meta, vendorId: String(value) })
-                    }
-                  >
-                    <SelectTrigger className='w-full'>
-                      <SelectValue placeholder={t('Select vendor')} />
-                    </SelectTrigger>
-                    <SelectContent alignItemWithTrigger={false}>
-                      <SelectGroup>
-                        <SelectItem value='0'>{t('None')}</SelectItem>
-                        {vendors.map((vendor) => (
-                          <SelectItem key={vendor.id} value={String(vendor.id)}>
-                            {vendor.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className='space-y-1.5'>
-                  <span className='text-sm font-medium'>{t('Tags')}</span>
-                  <TagInput
-                    value={metaTags}
-                    onChange={(tags) => setMeta({ ...meta, tags: tags.join(',') })}
-                    placeholder={t('Add tags...')}
-                  />
-                  <p className='text-muted-foreground text-xs'>
-                    {t('Press Enter or comma to add tags')}
-                  </p>
-                </div>
-
-                <div className='space-y-2'>
-                  <div className='flex items-center justify-between gap-2'>
-                    <span className='text-sm font-medium'>{t('Endpoints')}</span>
-                    <Select
-                      items={Object.keys(ENDPOINT_TEMPLATES).map((key) => ({
-                        value: key,
-                        label: key,
-                      }))}
-                      onValueChange={(value) => {
-                        if (typeof value !== 'string') return
-                        const template = ENDPOINT_TEMPLATES[value]
-                        if (!template) return
-                        setMeta({
-                          ...meta,
-                          endpoints: JSON.stringify({ [value]: template }, null, 2),
-                        })
-                      }}
-                    >
-                      <SelectTrigger size='sm' className='w-[200px]'>
-                        <SelectValue placeholder={t('Load template...')} />
-                      </SelectTrigger>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          {Object.keys(ENDPOINT_TEMPLATES).map((key) => (
-                            <SelectItem key={key} value={key}>
-                              {key}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <JsonEditor
-                    value={meta.endpoints || ''}
-                    onChange={(value) => setMeta({ ...meta, endpoints: value })}
-                    keyPlaceholder='endpoint_type'
-                    valuePlaceholder='{"path": "/v1/...", "method": "POST"}'
-                    keyLabel={t('Endpoint Type')}
-                    valueLabel={t('Configuration')}
-                    valueType='any'
-                    emptyMessage={t(
-                      'No endpoints configured. Switch to JSON mode or add rows to define endpoints.'
-                    )}
-                  />
-                </div>
-
-
-              </section>
-              )}
-
-              <div className={tab === 'pricing' ? 'space-y-3' : 'hidden'}>
-                <div className='flex items-center gap-2'>
-                  <Badge variant='secondary'>
-                    {t(getModeLabel(pricingSnapshot.billingMode))}
-                  </Badge>
-                  <span className='text-muted-foreground text-xs'>
-                    {getPriceSummary(pricingSnapshot, t)}
-                  </span>
-                </div>
-                <ModelPricingEditorPanel
-                  ref={pricingRef}
-                  editData={aliasPricingData}
-                  className='rounded-lg border'
-                />
-              </div>
-
-              {tab === 'routing' && (
-                <>
-<div className='flex flex-wrap items-center gap-2'>
-                <span className='text-sm font-semibold'>{t('Groups')}</span>
-                {groups.map((group) => (
-                  <Button
-                    key={group}
-                    type='button'
-                    size='sm'
-                    variant={detail.visible_groups.includes(group) ? 'default' : 'outline'}
-                    aria-pressed={detail.visible_groups.includes(group)}
-                    onClick={() => toggleGroup(group)}
-                  >
-                    {group}
-                  </Button>
-                ))}
-              </div>
-              <div className='flex flex-wrap items-center gap-2'>
-                <span className='text-sm font-semibold'>{t('Routing')}</span>
-                <Tabs
-                  value={routeKind}
-                  onValueChange={(value) => setRouteKind(value as 'all' | 'range')}
-                >
-                  <TabsList>
-                    <TabsTrigger value='all'>{t('All contexts')}</TabsTrigger>
-                    <TabsTrigger value='range'>{t('Context')}</TabsTrigger>
-                  </TabsList>
-                </Tabs>
-              </div>
-
-              <section className='space-y-4'>
-                <div className='space-y-4'>
-                  {detail.layers.filter((layer) => layer.kind === routeKind).length === 0 && (
-                    <div className='text-muted-foreground rounded-lg border border-dashed p-6 text-center text-sm'>
-                      {t('No matching results')}
-                    </div>
-                  )}
-                  {detail.layers
-                    .filter((layer) => layer.kind === routeKind)
-                    .sort((a, b) => (a.context_min ?? 0) - (b.context_min ?? 0))
-                    .map((layer) => {
-                    const sortedMembers = [...layer.members].sort(
-                      (a, b) =>
-                        b.effective_priority - a.effective_priority ||
-                        b.effective_weight - a.effective_weight,
-                    )
-                    const draft = memberDraft[layer.id] ?? { channelId: '', model: '' }
-                    const channelModelOptions = (
-                      channels.find((channel) => channel.id === Number(draft.channelId))?.models || ''
-                    )
-                    return (
-                      <section key={layer.id} className='rounded-lg border p-3'>
-                        <div className='flex flex-wrap items-center gap-2'>
-                          {layer.kind === 'range' && (
-                            <>
-                              <ContextRangeFields
-                                min={layer.context_min}
-                                max={layer.context_max}
-                                ariaMin={t('Context lower bound')}
-                                ariaMax={t('Context upper bound')}
-                                onCommit={(min, max) =>
-                                  updateLayer(layer.id, { context_min: min, context_max: max })
-                                }
-                              />
-                              <Button
-                                type='button'
-                                variant='ghost'
-                                size='icon-sm'
-                                aria-label={t('Delete')}
-                                onClick={() => removeLayer(layer.id)}
-                              >
-                                <Trash2 className='size-4' />
-                              </Button>
-                            </>
-                          )}
-                          <Badge variant='outline'>
-                            {t('Routes')}:{' '}
-                            {layer.members.filter((member) => member.enabled).length}/
-                            {layer.members.length}
-                          </Badge>
-                        </div>
-                        {rangeErrors.get(layer.id) && (
-                          <p className='text-destructive mt-1 text-xs'>
-                            {rangeErrors.get(layer.id)}
-                          </p>
-                        )}
-
-                        <div className='mt-2 divide-y divide-border/60'>
-                          {sortedMembers.map((member) => {
-                            const memberSnapshot = toMemberPricingSnapshot(member, pricingSnapshot)
-                            return (
-                              <div
-                                key={member.id}
-                                className='flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-2'
-                              >
-                                <div className='min-w-0 flex-1'>
-                                  <div className='truncate text-sm font-medium'>
-                                    {member.channel_name} → {member.upstream_model}
-                                  </div>
-                                  <div className='text-muted-foreground truncate text-xs'>
-                                    {t(getModeLabel(memberSnapshot.billingMode))} ·{' '}
-                                    {getPriceSummary(memberSnapshot, t)}
-                                  </div>
-                                </div>
-                                <div className='flex shrink-0 items-center gap-2'>
-                                  <label className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                                    {t('Priority')}
-                                    <RoutingValueInput
-                                      value={member.priority}
-                                      fallback={member.channel_priority}
-                                      ariaLabel={t('Priority')}
-                                      max={1_000_000}
-                                      onCommit={(value) =>
-                                        updateMember(layer.id, member.id, {
-                                          priority: value,
-                                          effective_priority: value ?? member.channel_priority,
-                                        })
-                                      }
-                                    />
-                                  </label>
-                                  <label className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                                    {t('Weight')}
-                                    <RoutingValueInput
-                                      value={member.weight}
-                                      fallback={member.channel_weight}
-                                      ariaLabel={t('Weight')}
-                                      max={1_000_000}
-                                      onCommit={(value) =>
-                                        updateMember(layer.id, member.id, {
-                                          weight: value,
-                                          effective_weight: value ?? member.channel_weight,
-                                        })
-                                      }
-                                    />
-                                  </label>
-                                  <Button
-                                    type='button'
-                                    size='sm'
-                                    variant='secondary'
-                                    onClick={() => setMemberEditor({ layerId: layer.id, member })}
-                                  >
-                                    {t('Pricing')}
-                                  </Button>
-                                  <Button
-                                    type='button'
-                                    variant='ghost'
-                                    size='icon-sm'
-                                    aria-label={t('Delete')}
-                                    onClick={() => removeMember(layer.id, member.id)}
-                                  >
-                                    <Trash2 className='size-4' />
-                                  </Button>
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                        <div className='mt-2 flex flex-wrap items-center gap-2 border-t border-dashed pt-3'>
-                          <div className='w-36 shrink-0 sm:w-44'>
-                            <ComboboxInput
-                              options={channels.map((channel) => ({
-                                value: String(channel.id),
-                                label: `#${channel.id} ${channel.name}`,
-                                description: `${channel.models.split(',').filter((model) => model.trim()).length} ${t('Models')} · ${channel.status === 1 ? t('Enabled') : t('Disabled')} · ${t('Priority')} ${channel.priority ?? 0} · ${t('Weight')} ${channel.weight ?? 100}`,
-                              }))}
-                              value={draft.channelId}
-                              onValueChange={(value) =>
-                                setMemberDraft((previous) => ({
-                                  ...previous,
-                                  [layer.id]: { channelId: value, model: '' },
-                                }))
-                              }
-                              placeholder={t('Select a channel')}
-                              emptyText={t('No matching results')}
-                              className='h-8'
-                            />
-                          </div>
-                          <div className='w-36 shrink-0 sm:w-52'>
-                            <ComboboxInput
-                              options={channelModelOptions
-                                .split(',')
-                                .map((model) => model.trim())
-                                .filter(Boolean)
-                                .map((model) => ({ value: model, label: model }))}
-                              value={draft.model}
-                              onValueChange={(value) =>
-                                setMemberDraft((previous) => ({
-                                  ...previous,
-                                  [layer.id]: { channelId: draft.channelId, model: value },
-                                }))
-                              }
-                              allowCustomValue
-                              placeholder={t('Upstream model')}
-                              emptyText={t('No matching results')}
-                              className='h-8'
-                            />
-                          </div>
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            className='shrink-0'
-                            disabled={!draft.channelId || !draft.model.trim()}
-                            onClick={() => addMemberFromDraft(layer.id)}
-                          >
-                            <Plus className='size-3.5' />
-                            <span className='hidden sm:inline'>{t('Add model')}</span>
-                            <span className='sr-only sm:hidden'>{t('Add model')}</span>
-                          </Button>
-                        </div>
-                      </section>
-                    )
-                  })}
-                  {routeKind === 'range' && (
-                    <Button type='button' variant='outline' onClick={() => addLayer('range')}>
-                      <Plus className='size-4' />
-                      {t('Context')}
-                    </Button>
-                  )}
-                  {routeKind === 'all' && !detail.layers.some((layer) => layer.kind === 'all') && (
-                    <Button type='button' variant='outline' onClick={() => addLayer('all')}>
-                      <Plus className='size-4' />
-                      {t('Add route')}
-                    </Button>
-                  )}
-                </div>
-              </section>
-                </>
-              )}
-            </div>
-          ) : null}
+          <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain'>
+            {renderDialogBody()}
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -1007,9 +565,28 @@ export function AliasRouteDialog({
         basePricing={detail?.base_pricing}
         onSave={(pricing) => {
           if (memberEditor) {
-            updateMember(memberEditor.layerId, memberEditor.member.id, { pricing })
+            updateMember(memberEditor.layerId, memberEditor.member.id, {
+              pricing,
+            })
           }
         }}
+      />
+
+      <AliasPricingOverridePicker
+        open={overridePickerOpen}
+        onOpenChange={setOverridePickerOpen}
+        candidates={overrideCandidates}
+        layerLabel={layerLabel}
+        onPick={(layerId, member) => setMemberEditor({ layerId, member })}
+      />
+
+      <AliasPricingEditorDialog
+        open={pricingEditorOpen}
+        onOpenChange={setPricingEditorOpen}
+        alias={detail?.alias ?? ''}
+        editData={aliasPricingData}
+        panelRef={pricingRef}
+        onCommit={() => void commitPricingDraft()}
       />
     </>
   )

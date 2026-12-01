@@ -43,6 +43,7 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { useMediaQuery } from '@/hooks'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -77,6 +78,7 @@ import {
 } from '@/components/ui/sheet'
 
 import { safeJsonParse } from '../utils/json-parser'
+import { GroupPricingRowFieldsEditor } from './group-pricing-row-fields'
 
 type GroupRatioVisualEditorProps = {
   groupRatio: string
@@ -443,6 +445,7 @@ function GroupPricingTable({
   onShowDetail,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
+  const isMobile = useMediaQuery('(max-width: 640px)')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
     buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
   )
@@ -549,6 +552,26 @@ function GroupPricingTable({
       </CardHeader>
       <CardContent>
         <div className='space-y-3'>
+          {isMobile ? (
+            <div className='space-y-2'>
+              {rows.length === 0 && (
+                <p className='text-muted-foreground rounded-lg border border-dashed p-6 text-center text-sm'>
+                  {t('No groups yet. Add a group to get started.')}
+                </p>
+              )}
+              {rows.map((row) => (
+                <div key={row._id} className='rounded-lg border p-3'>
+                  <GroupPricingRowFieldsEditor
+                    row={row}
+                    duplicate={duplicateNames.includes(row.name.trim())}
+                    onChange={(field, value) => updateRow(row._id, field, value)}
+                    onShowDetail={() => onShowDetail(row.name.trim())}
+                    onRemove={() => removeRow(row._id)}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
           <StaticDataTable
             data={rows}
             getRowKey={(row) => row._id}
@@ -666,6 +689,7 @@ function GroupPricingTable({
               },
             ]}
           />
+          )}
 
           {duplicateNames.length > 0 && (
             <p className='text-destructive text-sm'>

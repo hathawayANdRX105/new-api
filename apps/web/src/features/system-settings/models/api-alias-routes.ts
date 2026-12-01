@@ -106,6 +106,8 @@ export type AliasRouteMeta = {
   vendor_id: number
   endpoints: string
   status: number
+  name_rule: number
+  sync_official: number
 }
 
 export type AliasRouteMetaInput = Omit<AliasRouteMeta, 'alias'>

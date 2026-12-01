@@ -26,8 +26,11 @@ import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
+  DataTableToolbar,
+  MobileFilterDock,
   useDataTable,
 } from '@/components/data-table'
+import { getActiveFilterCount } from '@/components/data-table/mobile-filter-count'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 
@@ -156,9 +159,28 @@ export function RedemptionsTable() {
     () => getRedemptionStatusOptions(t),
     [t]
   )
+  const activeFilterCount = getActiveFilterCount(globalFilter, columnFilters)
+
+  const toolbar = (
+    <DataTableToolbar
+      table={table}
+      searchPlaceholder={t('Filter by name, ID, or code...')}
+      searchDebounceMs={500}
+      filters={[
+        {
+          columnId: 'status',
+          title: t('Status'),
+          options: redemptionStatusOptions,
+          singleSelect: true,
+        },
+      ]}
+    />
+  )
 
   return (
+    <>
     <DataTablePage
+      paginationInFooter={false}
       table={table}
       columns={columns}
       isLoading={isLoading}
@@ -169,18 +191,7 @@ export function RedemptionsTable() {
       )}
       skeletonKeyPrefix='redemptions-skeleton'
       applyHeaderSize
-      toolbarProps={{
-        searchPlaceholder: t('Filter by name or ID...'),
-        searchDebounceMs: 500,
-        filters: [
-          {
-            columnId: 'status',
-            title: t('Status'),
-            options: redemptionStatusOptions,
-            singleSelect: true,
-          },
-        ],
-      }}
+      toolbar={isMobile ? null : toolbar}
       mobile={<RedemptionsMobileList table={table} isLoading={isLoading} />}
       getRowClassName={(row, { isMobile }) => {
         if (!isDisabledRedemptionRow(row.original)) return undefined
@@ -188,5 +199,12 @@ export function RedemptionsTable() {
       }}
       bulkActions={<DataTableBulkActions table={table} />}
     />
+      {isMobile && (
+        <MobileFilterDock
+          toolbar={toolbar}
+          activeCount={activeFilterCount}
+        />
+      )}
+    </>
   )
 }

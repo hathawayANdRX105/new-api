@@ -24,7 +24,6 @@ import {
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { AxiosError } from 'axios'
 import i18next from 'i18next'
-import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { toast } from 'sonner'
 
@@ -103,7 +102,7 @@ const router = createRouter({
   defaultPreloadStaleTime: 0,
   defaultPendingComponent: RoutePendingSkeleton,
   defaultPendingMs: 150,
-  defaultPendingMinMs: 200,
+  defaultPendingMinMs: 0,
 })
 
 // Register the router instance for type safety
@@ -166,7 +165,6 @@ void initI18n().then(() => {
   if (!rootElement.innerHTML) {
     const root = ReactDOM.createRoot(rootElement)
     root.render(
-      <StrictMode>
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
             <FontProvider>
@@ -176,7 +174,6 @@ void initI18n().then(() => {
             </FontProvider>
           </ThemeProvider>
         </QueryClientProvider>
-      </StrictMode>
     )
   }
 })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Switch } from '@/components/ui/switch'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 
 import type {
@@ -99,25 +98,15 @@ export function AliasRouteMemberDialog({
 }: AliasRouteMemberDialogProps) {
   const { t } = useTranslation()
   const pricingRef = useRef<ModelPricingEditorPanelHandle>(null)
-  const [overridePricing, setOverridePricing] = useState(false)
   const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    if (!open) return
-    setOverridePricing(Boolean(member?.pricing))
-  }, [open, member])
 
   const save = async () => {
     if (!member) return
     setSaving(true)
     try {
-      let pricing: AliasRoutePricing | null = null
-      if (overridePricing) {
-        const data = await pricingRef.current?.commitDraft()
-        if (!data) return
-        pricing = toRoutePricing(data)
-      }
-      onSave(pricing)
+      const data = await pricingRef.current?.commitDraft()
+      if (!data) return
+      onSave(toRoutePricing(data))
       onOpenChange(false)
     } finally {
       setSaving(false)
@@ -126,7 +115,7 @@ export function AliasRouteMemberDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='flex max-h-[92svh] flex-col overflow-hidden rounded-lg sm:max-w-4xl'>
+      <DialogContent className='flex max-h-[92dvh] flex-col overflow-hidden rounded-lg max-sm:max-h-dvh max-sm:rounded-none sm:max-w-4xl'>
         <DialogHeader>
           <DialogTitle>
             {t('Scheduling Model')} · {t('Pricing')}
@@ -136,31 +125,16 @@ export function AliasRouteMemberDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className='min-h-0 flex-1 space-y-3 overflow-y-auto pr-1'>
-          <div className='flex items-center justify-between gap-3 rounded-lg border p-3'>
-            <div>
-              <div className='text-sm font-medium'>{t('Pricing')}</div>
-              <div className='text-muted-foreground text-xs'>
-                {overridePricing ? t('Override') : t('Inherited')}
-              </div>
-            </div>
-            <Switch checked={overridePricing} onCheckedChange={setOverridePricing} />
-          </div>
-          {overridePricing ? (
-            <ModelPricingEditorPanel
-              ref={pricingRef}
-              editData={toPricingData(
-                member?.pricing,
-                basePricing,
-                member?.upstream_model || ''
-              )}
-              className='rounded-lg border'
-            />
-          ) : (
-            <div className='text-muted-foreground rounded-lg border border-dashed p-6 text-center text-sm'>
-              {t('Inherited')}
-            </div>
-          )}
+        <div className='min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-1'>
+          <ModelPricingEditorPanel
+            ref={pricingRef}
+            editData={toPricingData(
+              member?.pricing,
+              basePricing,
+              member?.upstream_model || ''
+            )}
+            className='rounded-lg border'
+          />
         </div>
 
         <DialogFooter className='shrink-0'>

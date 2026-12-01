@@ -18,10 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, ArrowUp } from 'lucide-react'
 
 import { Main } from '@/components/layout'
-import { Button } from '@/components/ui/button'
+import { PageScrollButtons } from '@/components/page-scroll-buttons'
+import { scrollPageToEdge } from '@/lib/page-scroll'
 import { PageFooterProvider } from '@/components/layout/components/page-footer'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { ModelPricingSection } from '@/features/system-settings/models/model-pricing-section'
@@ -98,22 +98,8 @@ function ChannelsContent() {
     return () => cancelAnimationFrame(frameId)
   }, [pageTab])
 
-  const scrollContent = (toTop: boolean) => {
-    let node: HTMLElement | null = scrollAnchorRef.current
-    while (node) {
-      const style = getComputedStyle(node)
-      if (
-        /(auto|scroll)/.test(style.overflowY) &&
-        node.scrollHeight > node.clientHeight
-      ) {
-        break
-      }
-      node = node.parentElement
-    }
-    const target: Element =
-      node ?? document.scrollingElement ?? document.documentElement
-    target.scrollTo({ top: toTop ? 0 : target.scrollHeight, behavior: 'smooth' })
-  }
+  const scrollContent = (toTop: boolean) =>
+    scrollPageToEdge(scrollAnchorRef.current, toTop)
 
   return (
     <>
@@ -140,7 +126,7 @@ function ChannelsContent() {
                 {/* 标题行：标题 + 页签 + 当前页签的操作按钮（窄屏自动换行） */}
                 <div className='flex flex-wrap items-center gap-3'>
                   <h1 className='shrink-0 text-xl font-semibold tracking-tight sm:text-2xl'>
-                    {t('Channel Management')}
+                    {t('Channels')}
                   </h1>
                   <div className='flex flex-wrap items-center gap-2'>
                   <button
@@ -261,28 +247,10 @@ function ChannelsContent() {
                 hidden={pageTab !== 'channels'}
               />
             </Tabs>
-            <div className='fixed right-4 bottom-6 z-40 flex flex-col gap-1'>
-              <Button
-                type='button'
-                variant='outline'
-                size='icon-sm'
-                className='bg-[var(--float-surface)] shadow-md'
-                aria-label={t('Back to top')}
-                onClick={() => scrollContent(true)}
-              >
-                <ArrowUp className='size-4' />
-              </Button>
-              <Button
-                type='button'
-                variant='outline'
-                size='icon-sm'
-                className='bg-[var(--float-surface)] shadow-md'
-                aria-label={t('Back to bottom')}
-                onClick={() => scrollContent(false)}
-              >
-                <ArrowDown className='size-4' />
-              </Button>
-            </div>
+            <PageScrollButtons
+              onTop={() => scrollContent(true)}
+              onBottom={() => scrollContent(false)}
+            />
           </Main>
         </PageFooterProvider>
       </SettingsPageProvider>

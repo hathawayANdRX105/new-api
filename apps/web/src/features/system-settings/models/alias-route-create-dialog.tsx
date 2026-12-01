@@ -34,6 +34,7 @@ import {
   saveAliasRouteMeta,
   type AliasRouteMetaInput,
 } from './api-alias-routes'
+import { EMPTY_ALIAS_META, toAliasMetaInput } from './alias-route-meta'
 
 type AliasRouteCreateDialogProps = {
   open: boolean
@@ -64,14 +65,18 @@ const EMPTY_FORM: CreateForm = {
 }
 
 function toMetaInput(form: CreateForm): AliasRouteMetaInput | null {
-  const meta: AliasRouteMetaInput = {
-    description: form.description.trim(),
-    icon: form.icon.trim(),
-    tags: form.tags.trim(),
-    vendor_id: Number(form.vendorId) || 0,
-    endpoints: form.endpoints.trim(),
-    status: form.enabled ? 1 : 0,
-  }
+  // The create dialog has no name-rule / official-sync controls; it shares the
+  // edit dialog's mapper with the form defaults so a new metadata field cannot
+  // be persisted by one path and dropped by the other.
+  const meta = toAliasMetaInput({
+    ...EMPTY_ALIAS_META,
+    description: form.description,
+    icon: form.icon,
+    tags: form.tags,
+    vendorId: form.vendorId,
+    endpoints: form.endpoints,
+    enabled: form.enabled,
+  })
   const hasMetadata =
     meta.description !== '' ||
     meta.icon !== '' ||
@@ -140,7 +145,7 @@ export function AliasRouteCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='max-h-[92svh] rounded-lg sm:max-w-2xl'>
+      <DialogContent className='flex max-h-[92dvh] flex-col gap-4 overflow-hidden rounded-lg max-sm:max-h-dvh max-sm:rounded-none sm:max-w-2xl'>
         <DialogHeader>
           <DialogTitle>{t('New alias')}</DialogTitle>
           <DialogDescription>
@@ -148,6 +153,7 @@ export function AliasRouteCreateDialog({
           </DialogDescription>
         </DialogHeader>
 
+        <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1'>
         <div className='space-y-4'>
           <div className='grid gap-3 sm:grid-cols-2'>
             <label className='flex flex-col gap-1 text-xs font-medium sm:col-span-2'>
@@ -246,6 +252,7 @@ export function AliasRouteCreateDialog({
               </div>
             </div>
           </div>
+        </div>
         </div>
 
         <DialogFooter>

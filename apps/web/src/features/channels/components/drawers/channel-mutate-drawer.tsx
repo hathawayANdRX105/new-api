@@ -19,10 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowRight,
   Boxes,
   ClipboardPaste,
-  HelpCircle,
   KeyRound,
   Loader2,
   Server,
@@ -102,11 +100,6 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
@@ -158,11 +151,11 @@ import {
   getChannelTypeIcon,
   parseModelsString,
   formatModelsArray,
-  extractRedirectModels,
-  extractMappingSourceModels,
   hasModelConfigChanged,
   findMissingModelsInMapping,
   validateModelMappingJson,
+  extractRedirectModels,
+  extractMappingSourceModels,
   hasAdvancedSettingsErrors,
 } from '../../lib'
 import {
@@ -183,7 +176,6 @@ import {
 } from '../dialogs/missing-models-confirmation-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
-import { ModelMappingEditor } from '../model-mapping-editor'
 import {
   ChannelApiAccessSection,
   ChannelBasicSection,
@@ -203,12 +195,6 @@ type ChannelMutateDrawerProps = {
 
 }
 
-type ModelMappingGuardrail = {
-  invalidJson: boolean
-  entries: Array<{ source: string; target: string }>
-  missingSourceModels: string[]
-  exposedTargetModels: string[]
-}
 
 type ChannelEditorSectionStatus = 'complete' | 'configured' | 'error' | 'idle'
 
@@ -224,15 +210,7 @@ type ChannelEditorNavItem = {
 
 
 // Helper functions
-const createEmptyModelMappingGuardrail = (): ModelMappingGuardrail => ({
-  invalidJson: false,
-  entries: [],
-  missingSourceModels: [],
-  exposedTargetModels: [],
-})
 
-const formatModelNames = (models: string[]): string =>
-  models.map((model) => `"${model}"`).join(', ')
 
 type QuickCreateParseResult = {
   baseUrl: string | null
@@ -293,10 +271,6 @@ function parseQuickCreateText(text: string): QuickCreateParseResult {
   return { baseUrl: urlCandidates.at(-1) ?? null, apiKey }
 }
 
-const MODEL_MAPPING_PREVIEW_FALLBACK: Array<{
-  source: string
-  target: string
-}> = [{ source: 'client-model', target: 'upstream-model' }]
 
 const CHANNEL_EDITOR_SECTION_IDS = {
   identity: 'channel-section-identity',
@@ -1143,74 +1117,6 @@ function ChannelMutateDrawerContent({
     }))
   }, [allModelsList, currentModelsArray])
 
-  const modelMappingGuardrail = useMemo<ModelMappingGuardrail>(() => {
-    if (!currentModelMapping?.trim()) {
-      return createEmptyModelMappingGuardrail()
-    }
-
-    try {
-      const parsed = JSON.parse(currentModelMapping)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-      }
-
-      const entries = Object.entries(parsed).reduce<
-        Array<{ source: string; target: string }>
-      >((acc, [rawSource, rawTarget]) => {
-        const source = String(rawSource).trim()
-        const target = String(rawTarget ?? '').trim()
-
-        if (!source || !target) {
-          return acc
-        }
-
-        acc.push({ source, target })
-        return acc
-      }, [])
-
-      const missingSourceModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.source) &&
-                !currentModelsArray.includes(entry.source)
-            )
-            .map((entry) => entry.source)
-        ),
-      ]
-
-      const exposedTargetModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.target) &&
-                currentModelsArray.includes(entry.target)
-            )
-            .map((entry) => entry.target)
-        ),
-      ]
-
-      return {
-        invalidJson: false,
-        entries,
-        missingSourceModels,
-        exposedTargetModels,
-      }
-    } catch {
-      return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-    }
-  }, [currentModelMapping, currentModelsArray])
-
-  const mappingPreviewPairs =
-    modelMappingGuardrail.entries.length > 0
-      ? modelMappingGuardrail.entries.slice(0, 3)
-      : MODEL_MAPPING_PREVIEW_FALLBACK
-  const remainingMappingCount =
-    modelMappingGuardrail.entries.length > 3
-      ? modelMappingGuardrail.entries.length - 3
-      : 0
 
   const upstreamUpdateMeta = useMemo(() => {
     const settings = parseSettingsRecord(currentSettings)
@@ -3255,40 +3161,6 @@ function ChannelMutateDrawerContent({
                                       filterByInput
                                     />
                                   </FormControl>
-                                  {modelMappingGuardrail.exposedTargetModels
-                                    .length > 0 && (
-                                    <Alert className='border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
-                                      <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                                        <span>
-                                          {t('The mapped upstream model(s)')}{' '}
-                                          {formatModelNames(
-                                            modelMappingGuardrail.exposedTargetModels
-                                          )}{' '}
-                                          {t(
-                                            'are also listed here. Remove them from Models to keep the `/v1/models` response user-friendly and hide vendor-specific names.'
-                                          )}
-                                        </span>
-                                        <Button
-                                          type='button'
-                                          variant='outline'
-                                          size='sm'
-                                          onClick={() => {
-                                            const hiddenTargets = new Set(
-                                              modelMappingGuardrail.exposedTargetModels
-                                            )
-                                            updateModels(
-                                              currentModelsArray.filter(
-                                                (model) =>
-                                                  !hiddenTargets.has(model)
-                                              )
-                                            )
-                                          }}
-                                        >
-                                          {t('Remove mapped targets')}
-                                        </Button>
-                                      </AlertDescription>
-                                    </Alert>
-                                  )}
                                   <FormMessage />
                                 </FormItem>
                               )}
@@ -3385,137 +3257,6 @@ function ChannelMutateDrawerContent({
                             </div>
                           </div>
 
-                          <div className='border-border/60 rounded-lg border p-4'>
-                            <FormField
-                              control={form.control}
-                              name='model_mapping'
-                              render={({ field }) => (
-                                <FormItem className='space-y-3'>
-                                  <FormControl>
-                                    <ModelMappingEditor
-                                      header={
-                                        <div className='flex shrink-0 items-center gap-1.5'>
-                                          <FormLabel className='mb-0 whitespace-nowrap'>
-                                            {t('Model Mapping')}
-                                          </FormLabel>
-                                          <Tooltip>
-                                            <TooltipTrigger
-                                              render={
-                                                <Button
-                                                  type='button'
-                                                  variant='ghost'
-                                                  size='icon-sm'
-                                                  className='text-muted-foreground hover:text-foreground size-auto p-0'
-                                                  aria-label={t(
-                                                    'How model mapping works'
-                                                  )}
-                                                />
-                                              }
-                                            >
-                                              <HelpCircle
-                                                className='h-4 w-4'
-                                                aria-hidden='true'
-                                              />
-                                            </TooltipTrigger>
-                                            <TooltipContent
-                                              side='top'
-                                              align='start'
-                                              className='max-w-xs space-y-2 text-left'
-                                            >
-                                              <p className='text-xs font-semibold tracking-wide uppercase'>
-                                                {t('Request flow')}
-                                              </p>
-                                              <div className='space-y-1 font-mono text-xs'>
-                                                {mappingPreviewPairs.map(
-                                                  (pair) => (
-                                                    <div
-                                                      key={`${pair.source}-${pair.target}`}
-                                                      className='flex items-center gap-1'
-                                                    >
-                                                      <span>{pair.source}</span>
-                                                      <ArrowRight
-                                                        className='h-3.5 w-3.5 opacity-70'
-                                                        aria-hidden='true'
-                                                      />
-                                                      <span>{pair.target}</span>
-                                                    </div>
-                                                  )
-                                                )}
-                                                {remainingMappingCount > 0 && (
-                                                  <div className='text-[11px] opacity-70'>
-                                                    +{remainingMappingCount}{' '}
-                                                    {t('more mapping')}
-                                                    {remainingMappingCount > 1
-                                                      ? 's'
-                                                      : ''}
-                                                  </div>
-                                                )}
-                                              </div>
-                                              <p className='text-[11px] leading-relaxed opacity-80'>
-                                                {t(
-                                                  'Users call the model on the left. The platform forwards the request to the upstream model on the right.'
-                                                )}
-                                              </p>
-                                            </TooltipContent>
-                                          </Tooltip>
-                                        </div>
-                                      }
-                                      value={field.value || ''}
-                                      onChange={field.onChange}
-                                      disabled={isSubmitting}
-                                      plazaModelOptions={allModelsList}
-                                      upstreamModelOptions={currentModelsArray}
-                                    />
-                                  </FormControl>
-                                  {modelMappingGuardrail.invalidJson && (
-                                    <Alert variant='destructive'>
-                                      <AlertDescription>
-                                        {t(
-                                          'Model Mapping must be a JSON object like'
-                                        )}{' '}
-                                        <code className='font-mono'>
-                                          {'{"gpt-4":"Azure-GPT4"}'}
-                                        </code>
-                                        {t(
-                                          '. Please fix the JSON before saving.'
-                                        )}
-                                      </AlertDescription>
-                                    </Alert>
-                                  )}
-                                  {modelMappingGuardrail.missingSourceModels
-                                    .length > 0 && (
-                                    <Alert className='border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
-                                      <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                                        <span>
-                                          {t('Add')}{' '}
-                                          {formatModelNames(
-                                            modelMappingGuardrail.missingSourceModels
-                                          )}{' '}
-                                          {t(
-                                            'to the Models list so users can use them before the mapping sends traffic upstream.'
-                                          )}
-                                        </span>
-                                        <Button
-                                          type='button'
-                                          variant='outline'
-                                          size='sm'
-                                          onClick={() => {
-                                            updateModels([
-                                              ...currentModelsArray,
-                                              ...modelMappingGuardrail.missingSourceModels,
-                                            ])
-                                          }}
-                                        >
-                                          {t('Add missing models')}
-                                        </Button>
-                                      </AlertDescription>
-                                    </Alert>
-                                  )}
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-                          </div>
 
                         </div>
                       </ChannelModelsSection>
@@ -4611,7 +4352,7 @@ function ChannelMutateDrawerContent({
       </Sheet>
 
       <FloatingBackToTop
-        visible={isPresented && showBackToTop}
+        visible={!isInline && isPresented && showBackToTop}
         onClick={handleBackToTop}
         label={t('Back to top')}
       />

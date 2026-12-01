@@ -88,12 +88,12 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
           )}
           <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
             <div className='min-w-0 flex-1'>
-              <h2 className='truncate text-lg font-semibold tracking-tight sm:text-xl'>
+              <h2 className='min-w-0 text-lg font-semibold tracking-tight sm:text-xl'>
                 {title}
               </h2>
             </div>
             {actions != null && (
-              <div className='flex shrink-0 flex-wrap items-center justify-end gap-2 sm:gap-x-4'>
+              <div className='flex shrink-0 flex-wrap items-center justify-end gap-2 max-sm:ml-auto sm:gap-x-4'>
                 {actions}
               </div>
             )}

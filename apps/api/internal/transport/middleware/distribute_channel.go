@@ -532,14 +532,9 @@ func SetupContextForSelectedChannel(c contract.Context, route *catalog.SelectedR
 		common.SetCtxKey(c, constant.ContextKeyChannelOrganization, *channel.OpenAIOrganization)
 	}
 	common.SetCtxKey(c, constant.ContextKeyChannelAutoBan, channel.GetAutoBan())
-	modelMapping := strings.TrimSpace(channel.GetModelMapping())
-	// Alias route members are the source of truth for the upstream model. The
-	// relay only reads channel.model_mapping, so a selected route that renames
-	// the model replaces the channel mapping for this request; the channel
-	// mapping remains the fallback when the route carries no upstream rename.
-	if modelMapping == "{}" {
-		modelMapping = ""
-	}
+	// Alias route members are the single source of truth for the upstream
+	// model; channel-level model_mapping is legacy data and no longer applied.
+	modelMapping := ""
 	if route.UpstreamModel != "" && route.UpstreamModel != modelName {
 		mapped, _ := common.Marshal(map[string]string{modelName: route.UpstreamModel})
 		modelMapping = string(mapped)

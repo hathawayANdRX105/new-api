@@ -70,7 +70,7 @@ export function Dialog({
       {trigger ? <DialogTrigger render={trigger} /> : null}
       <DialogContent
         className={cn(
-          'flex max-h-[calc(100vh-2rem)] w-full flex-col gap-4 overflow-hidden p-4 sm:max-w-2xl sm:p-6',
+          'flex max-h-[calc(100vh-2rem)] w-full flex-col gap-4 overflow-hidden p-4 sm:max-w-2xl sm:p-6 max-sm:max-h-dvh',
           contentClassName,
           dialogContentMotionClassName
         )}
@@ -92,7 +92,7 @@ export function Dialog({
             headerClassName
           )}
         >
-          <div className='flex flex-row items-start justify-between gap-3'>
+          <div className='flex flex-row items-start justify-between gap-3 max-sm:flex-col'>
             <div className='min-w-0'>
               <DialogTitle className={titleClassName}>{title}</DialogTitle>
               {description ? (
@@ -102,7 +102,7 @@ export function Dialog({
               ) : null}
             </div>
             {footer ? (
-              <div className='flex shrink-0 flex-wrap items-center justify-end gap-2'>
+              <div className='flex shrink-0 flex-wrap items-center justify-end gap-2 max-sm:w-full'>
                 {footer}
               </div>
             ) : null}
@@ -112,7 +112,7 @@ export function Dialog({
         <div
           className={cn(
             '-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain no-scrollbar',
-            'h-[var(--dialog-content-height)] max-h-[calc(100vh-14rem)]'
+            'h-[var(--dialog-content-height)] max-h-[calc(100vh-14rem)] max-sm:max-h-none max-sm:flex-1'
           )}
         >
           <div

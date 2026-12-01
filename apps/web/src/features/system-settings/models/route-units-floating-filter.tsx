@@ -85,7 +85,7 @@ function RouteUnitsFilterOptionGrid({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
-  const [viewportHeight, setViewportHeight] = useState(224)
+  const [viewportHeight, setViewportHeight] = useState(320)
 
   useLayoutEffect(() => {
     const element = scrollRef.current
@@ -161,7 +161,7 @@ function RouteUnitsFilterOptionGrid({
     <div
       ref={scrollRef}
       className='mt-2 overflow-y-auto pr-1'
-      style={{ height: Math.min(224, rowCount * FILTER_OPTION_ROW_HEIGHT) }}
+      style={{ height: Math.min(320, rowCount * FILTER_OPTION_ROW_HEIGHT) }}
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
     >
       <div
@@ -199,7 +199,7 @@ function RouteUnitsFilterPanel({
     <div
       role='dialog'
       aria-label={title}
-      className='border-border/60 bg-[var(--float-surface)] absolute right-0 bottom-[calc(100%+0.5rem)] max-h-[70svh] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border p-2.5 shadow-2xl'
+      className='border-border/60 bg-[var(--float-surface)] absolute bottom-[calc(100%+0.5rem)] left-1/2 max-h-[78svh] w-[calc(100vw-1.5rem)] -translate-x-1/2 overflow-y-auto rounded-lg border p-2.5 shadow-2xl sm:w-[28rem]'
     >
       <div className='flex items-center justify-between gap-3 px-1'>
         <div className='min-w-0'>
@@ -339,7 +339,7 @@ export function RouteUnitsFloatingFilter({
   if (typeof document === 'undefined' || !active) return null
 
   return createPortal(
-    <div className='pointer-events-none fixed inset-x-0 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-[60] flex justify-center px-3'>
+    <div className='pointer-events-none fixed inset-x-0 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-3'>
       {panel && (
         <button
           type='button'

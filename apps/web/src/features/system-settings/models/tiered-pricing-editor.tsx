@@ -618,7 +618,7 @@ function VisualTierCard({
   return (
     <div className='space-y-3 rounded-lg border p-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='flex items-center gap-2'>
+        <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2'>
           <Badge variant='outline'>
             {t('Tier')} {index + 1} / {total}
           </Badge>
@@ -631,10 +631,11 @@ function VisualTierCard({
               onChange({ ...tier, label: event.target.value })
             }
             placeholder={t('Tier name')}
-            className='h-7 w-36'
+            className='h-7 w-36 max-sm:w-full'
           />
         </div>
         <Button
+          className='shrink-0 max-sm:self-start'
           variant='ghost'
           size='icon'
           onClick={onRemove}

@@ -25,10 +25,15 @@ For commercial licensing, please contact support@quantumnous.com
  * - Chained properties: "OpenAI.Avatar.type={'platform'}"
  * - Size parameter: getLobeIcon("OpenAI", 20)
  */
+import Ai21 from '@lobehub/icons/es/Ai21'
 import Ai360 from '@lobehub/icons/es/Ai360'
 import Anthropic from '@lobehub/icons/es/Anthropic'
 import Azure from '@lobehub/icons/es/Azure'
+import Aws from '@lobehub/icons/es/Aws'
 import AzureAI from '@lobehub/icons/es/AzureAI'
+import BAAI from '@lobehub/icons/es/BAAI'
+import Baichuan from '@lobehub/icons/es/Baichuan'
+import Bfl from '@lobehub/icons/es/Bfl'
 import Claude from '@lobehub/icons/es/Claude'
 import Cloudflare from '@lobehub/icons/es/Cloudflare'
 import Cohere from '@lobehub/icons/es/Cohere'
@@ -37,14 +42,19 @@ import Doubao from '@lobehub/icons/es/Doubao'
 import Gemini from '@lobehub/icons/es/Gemini'
 import Google from '@lobehub/icons/es/Google'
 import Hunyuan from '@lobehub/icons/es/Hunyuan'
+import InternLM from '@lobehub/icons/es/InternLM'
 import Jimeng from '@lobehub/icons/es/Jimeng'
 import Jina from '@lobehub/icons/es/Jina'
 import Kling from '@lobehub/icons/es/Kling'
+import Meta from '@lobehub/icons/es/Meta'
+import Microsoft from '@lobehub/icons/es/Microsoft'
 import Midjourney from '@lobehub/icons/es/Midjourney'
 import Minimax from '@lobehub/icons/es/Minimax'
 import Mistral from '@lobehub/icons/es/Mistral'
 import Moonshot from '@lobehub/icons/es/Moonshot'
 import NewAPI from '@lobehub/icons/es/NewAPI'
+import NousResearch from '@lobehub/icons/es/NousResearch'
+import Nvidia from '@lobehub/icons/es/Nvidia'
 import Ollama from '@lobehub/icons/es/Ollama'
 import OpenAI from '@lobehub/icons/es/OpenAI'
 import OpenRouter from '@lobehub/icons/es/OpenRouter'
@@ -53,10 +63,13 @@ import Qwen from '@lobehub/icons/es/Qwen'
 import Replicate from '@lobehub/icons/es/Replicate'
 import SiliconCloud from '@lobehub/icons/es/SiliconCloud'
 import Spark from '@lobehub/icons/es/Spark'
+import Stability from '@lobehub/icons/es/Stability'
+import Stepfun from '@lobehub/icons/es/Stepfun'
 import Suno from '@lobehub/icons/es/Suno'
 import Vidu from '@lobehub/icons/es/Vidu'
 import Wenxin from '@lobehub/icons/es/Wenxin'
 import XAI from '@lobehub/icons/es/XAI'
+import XiaomiMiMo from '@lobehub/icons/es/XiaomiMiMo'
 import Yi from '@lobehub/icons/es/Yi'
 import Zhipu from '@lobehub/icons/es/Zhipu'
 import type React from 'react'
@@ -65,11 +78,12 @@ import type React from 'react'
 // Static icon map: replaces import * as LobeIcons from '@lobehub/icons'
 // Each brand's default export is assigned by name for tree-shakeable static resolution.
 const LOBE_ICONS: Record<string, Record<string, unknown> | React.ComponentType<Record<string, unknown>>> = {
-  Ai360, Anthropic, Azure, AzureAI, Claude, Cloudflare, Cohere,
-  DeepSeek, Doubao, Gemini, Google, Hunyuan, Jimeng, Jina, Kling,
-  Midjourney, Minimax, Mistral, Moonshot, NewAPI, Ollama, OpenAI,
-  OpenRouter, Perplexity, Qwen, Replicate, SiliconCloud, Spark, Suno,
-  Vidu, Wenxin, XAI, Yi, Zhipu,
+  Ai21, Ai360, Anthropic, Aws, Azure, AzureAI, BAAI, Baichuan, Bfl,
+  Claude, Cloudflare, Cohere, DeepSeek, Doubao, Gemini, Google,
+  Hunyuan, InternLM, Jimeng, Jina, Kling, Meta, Microsoft, Midjourney,
+  Minimax, Mistral, Moonshot, NewAPI, NousResearch, Nvidia, Ollama,
+  OpenAI, OpenRouter, Perplexity, Qwen, Replicate, SiliconCloud, Spark,
+  Stability, Stepfun, Suno, Vidu, Wenxin, XAI, XiaomiMiMo, Yi, Zhipu,
 }
 
 // Sorted brand keys, exported for the visual icon picker.
@@ -148,22 +162,38 @@ export function getLobeIcon(
   }
 
   const segments = trimmedName.split('.')
-  const baseKey = segments[0]
-  const BaseIcon = LOBE_ICONS[baseKey] as Record<string, unknown> | undefined
+  const rawBaseKey = segments[0]
+  const baseKey = Object.hasOwn(LOBE_ICONS, rawBaseKey)
+    ? rawBaseKey
+    : LOBE_ICON_KEYS.find(
+        (key) => key.toLowerCase() === rawBaseKey.toLowerCase()
+      )
+  const BaseIcon = baseKey
+    ? (LOBE_ICONS[baseKey] as Record<string, unknown> | undefined)
+    : undefined
+  const rawSubKey = segments.length > 1 ? segments[1] : undefined
+  const subKey =
+    BaseIcon && rawSubKey
+      ? Object.keys(BaseIcon).find(
+          (key) => key.toLowerCase() === rawSubKey.toLowerCase()
+        )
+      : undefined
 
   let IconComponent: React.ComponentType<Record<string, unknown>> | undefined
   let propStartIndex: number
 
-  if (BaseIcon && segments.length > 1 && BaseIcon[segments[1]]) {
-    IconComponent = BaseIcon[segments[1]] as React.ComponentType<
+  if (BaseIcon && subKey) {
+    IconComponent = BaseIcon[subKey] as React.ComponentType<
       Record<string, unknown>
     >
     propStartIndex = 2
-  } else {
+  } else if (baseKey) {
     IconComponent = LOBE_ICONS[baseKey] as
       | React.ComponentType<Record<string, unknown>>
       | undefined
-    propStartIndex = segments.length > 1 && /^[A-Z]/.test(segments[1]) ? 2 : 1
+    propStartIndex = segments.length > 1 && /^[A-Z]/.test(rawSubKey ?? '') ? 2 : 1
+  } else {
+    propStartIndex = 1
   }
 
   // Fallback if icon not found

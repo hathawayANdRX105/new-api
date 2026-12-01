@@ -59,7 +59,7 @@ export function RoutingTabs() {
   const { t } = useTranslation()
 
   return (
-    <div className='flex items-center gap-2 shrink-0'>
+    <div className='no-scrollbar flex max-w-full shrink-0 items-center gap-2 overflow-x-auto'>
       <button
         type='button'
         role='tab'
@@ -132,7 +132,7 @@ export function RoutingContent({
 
 function cnTab(active: boolean) {
   return cn(
-    'inline-flex items-center justify-center rounded-md border px-3 py-1 text-sm font-medium transition-colors',
+    'inline-flex items-center justify-center rounded-md border px-3 py-1 text-sm font-medium transition-colors max-sm:px-2 max-sm:py-0.5 max-sm:text-xs',
     active
       ? 'bg-background text-foreground border-input shadow-sm'
       : 'bg-transparent text-muted-foreground hover:bg-muted hover:text-muted-foreground'

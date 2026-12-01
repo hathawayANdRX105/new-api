@@ -1227,25 +1227,29 @@ func SyncAliasRoutesFromChannels() (int, int, error) {
 // models row keyed by the alias name, because the plaza renders model metadata
 // from there; the alias profile owns visibility only.
 type AliasRouteMeta struct {
-	Alias       string `json:"alias"`
-	Description string `json:"description"`
-	Icon        string `json:"icon"`
-	Tags        string `json:"tags"`
-	VendorID    int    `json:"vendor_id"`
-	Endpoints   string `json:"endpoints"`
-	Status      int    `json:"status"`
+	Alias        string `json:"alias"`
+	Description  string `json:"description"`
+	Icon         string `json:"icon"`
+	Tags         string `json:"tags"`
+	VendorID     int    `json:"vendor_id"`
+	Endpoints    string `json:"endpoints"`
+	Status       int    `json:"status"`
+	NameRule     int    `json:"name_rule"`
+	SyncOfficial int    `json:"sync_official"`
 }
 
 // AliasRouteMetaInput is the editable half of AliasRouteMeta. Alias comes from
 // the request path on save.
 type AliasRouteMetaInput struct {
-	Alias       string `json:"alias,omitempty"`
-	Description string `json:"description"`
-	Icon        string `json:"icon"`
-	Tags        string `json:"tags"`
-	VendorID    int    `json:"vendor_id"`
-	Endpoints   string `json:"endpoints"`
-	Status      int    `json:"status"`
+	Alias        string `json:"alias,omitempty"`
+	Description  string `json:"description"`
+	Icon         string `json:"icon"`
+	Tags         string `json:"tags"`
+	VendorID     int    `json:"vendor_id"`
+	Endpoints    string `json:"endpoints"`
+	Status       int    `json:"status"`
+	NameRule     int    `json:"name_rule"`
+	SyncOfficial int    `json:"sync_official"`
 }
 
 // GetAliasRouteMeta returns the metadata of alias. A missing models row reads as
@@ -1256,7 +1260,7 @@ func GetAliasRouteMeta(alias string) (*AliasRouteMeta, error) {
 	if alias == "" {
 		return nil, errors.New("alias is required")
 	}
-	meta := AliasRouteMeta{Alias: alias, Status: 1}
+	meta := AliasRouteMeta{Alias: alias, Status: 1, SyncOfficial: 1, NameRule: NameRuleExact}
 	var model Model
 	err := dbx.DB.Where("model_name = ?", alias).Take(&model).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1267,6 +1271,7 @@ func GetAliasRouteMeta(alias string) (*AliasRouteMeta, error) {
 	}
 	meta.Description, meta.Icon, meta.Tags = model.Description, model.Icon, model.Tags
 	meta.VendorID, meta.Endpoints, meta.Status = model.VendorID, model.Endpoints, model.Status
+	meta.NameRule, meta.SyncOfficial = model.NameRule, model.SyncOfficial
 	return &meta, nil
 }
 
@@ -1285,7 +1290,8 @@ func SaveAliasRouteMeta(input AliasRouteMetaInput) error {
 			model = Model{
 				ModelName: alias, Description: input.Description, Icon: input.Icon,
 				Tags: input.Tags, VendorID: input.VendorID, Endpoints: input.Endpoints,
-				Status: input.Status, SyncOfficial: 1, NameRule: NameRuleExact,
+				Status: input.Status, SyncOfficial: input.SyncOfficial,
+				NameRule: input.NameRule,
 			}
 			return model.insertWithTx(tx)
 		}
@@ -1294,6 +1300,7 @@ func SaveAliasRouteMeta(input AliasRouteMetaInput) error {
 		}
 		model.Description, model.Icon, model.Tags = input.Description, input.Icon, input.Tags
 		model.VendorID, model.Endpoints, model.Status = input.VendorID, input.Endpoints, input.Status
+		model.NameRule, model.SyncOfficial = input.NameRule, input.SyncOfficial
 		return model.updateWithTx(tx)
 	})
 	if err != nil {

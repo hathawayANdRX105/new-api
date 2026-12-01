@@ -24,7 +24,6 @@ import type {
   SortingState,
   Row,
 } from '@tanstack/react-table'
-import { Eye, EyeOff } from 'lucide-react'
 import { useState, useMemo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -37,13 +36,8 @@ import {
   useDebouncedColumnFilter,
   useDataTable,
 } from '@/components/data-table'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { getActiveFilterCount } from '@/components/data-table/mobile-filter-count'
+import { MobileFilterDock } from '@/components/data-table/mobile-filter-dock'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -57,11 +51,7 @@ import {
   getGroups,
   type ChannelRequestStat,
 } from '../api'
-import {
-  DEFAULT_PAGE_SIZE,
-  CHANNEL_STATUS,
-  CHANNEL_STATUS_OPTIONS,
-} from '../constants'
+import { DEFAULT_PAGE_SIZE, CHANNEL_STATUS } from '../constants'
 import {
   channelsQueryKeys,
   aggregateChannelsByTag,
@@ -74,6 +64,7 @@ import {
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
 import { useChannelsColumns } from './channels-columns'
+import { ChannelsToolbar } from './channels-toolbar'
 import { useChannels } from './channels-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 
@@ -111,6 +102,7 @@ function isDisabledChannelRow(channel: Channel) {
 export function ChannelsTable() {
   const { t } = useTranslation()
   const {
+    pageTab,
     enableTagMode,
     idSort,
     batchMode,
@@ -469,7 +461,27 @@ export function ChannelsTable() {
     })),
   ]
 
+  const activeFilterCount = getActiveFilterCount(globalFilter, columnFilters)
+
+  const toolbar = (
+    <ChannelsToolbar
+      table={table}
+      modelFilterInput={modelFilterInput}
+      onModelFilterInputChange={onModelFilterInputChange}
+      onModelFilterCompositionStart={onModelFilterCompositionStart}
+      onModelFilterCompositionEnd={onModelFilterCompositionEnd}
+      onResetModelFilter={resetModelFilterInput}
+      sensitiveVisible={sensitiveVisible}
+      onToggleSensitive={() => setSensitiveVisible(!sensitiveVisible)}
+      typeFilterOptions={typeFilterOptions}
+      groupFilterOptions={groupFilterOptions}
+      viewMode={viewMode}
+      onViewModeChange={setViewMode}
+    />
+  )
+
   return (
+    <>
     <DataTablePage
       paginationInFooter={false}
       table={table}
@@ -507,63 +519,7 @@ export function ChannelsTable() {
       }}
       cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3 sm:gap-4'
       applyHeaderSize
-      toolbarProps={{
-        searchPlaceholder: t('Filter by name, ID, or key...'),
-        searchDebounceMs: 500,
-        onReset: () => {
-          resetModelFilterInput()
-        },
-        additionalSearch: (
-          <Input
-            placeholder={t('Filter by model...')}
-            value={modelFilterInput}
-            onChange={onModelFilterInputChange}
-            onCompositionStart={onModelFilterCompositionStart}
-            onCompositionEnd={onModelFilterCompositionEnd}
-            className='w-full sm:w-[150px] lg:w-[180px]'
-          />
-        ),
-        filters: [
-          {
-            columnId: 'status',
-            title: t('Status'),
-            options: [...CHANNEL_STATUS_OPTIONS],
-            singleSelect: true,
-          },
-          {
-            columnId: 'type',
-            title: t('Type'),
-            options: typeFilterOptions,
-            singleSelect: true,
-          },
-          {
-            columnId: 'group',
-            title: t('Group'),
-            options: groupFilterOptions,
-            singleSelect: true,
-          },
-        ],
-        preActions: (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant='ghost'
-                  size='icon'
-                  onClick={() => setSensitiveVisible(!sensitiveVisible)}
-                  aria-label={sensitiveVisible ? t('Hide') : t('Show')}
-                  className='text-muted-foreground hover:text-foreground size-8'
-                />
-              }
-            >
-              {sensitiveVisible ? <Eye /> : <EyeOff />}
-            </TooltipTrigger>
-            <TooltipContent>
-              {sensitiveVisible ? t('Hide') : t('Show')}
-            </TooltipContent>
-          </Tooltip>
-        ),
-      }}
+      toolbar={isMobile ? null : toolbar}
       getRowClassName={(row, { isMobile }) => {
         const classes: string[] = []
         if (cardViewActive) {
@@ -579,5 +535,10 @@ export function ChannelsTable() {
       }}
       bulkActions={batchMode ? <DataTableBulkActions table={table} /> : null}
     />
+      {isMobile && pageTab === 'channels' && (
+        <MobileFilterDock toolbar={toolbar} activeCount={activeFilterCount} />
+      )}
+    </>
   )
 }
+

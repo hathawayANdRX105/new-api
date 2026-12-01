@@ -20,6 +20,8 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Card, CardContent } from '@/components/ui/card'
+import { PageScrollButtons } from '@/components/page-scroll-buttons'
+import { scrollPageToEdge } from '@/lib/page-scroll'
 
 import { RedemptionsDialogs } from './components/redemptions-dialogs'
 import { RedemptionsPrimaryButtons } from './components/redemptions-primary-buttons'
@@ -45,6 +47,11 @@ export function Redemptions() {
           </Card>
         </SectionPageLayout.Content>
       </SectionPageLayout>
+
+      <PageScrollButtons
+        onTop={() => scrollPageToEdge(null, true)}
+        onBottom={() => scrollPageToEdge(null, false)}
+      />
 
       <RedemptionsDialogs />
     </RedemptionsProvider>

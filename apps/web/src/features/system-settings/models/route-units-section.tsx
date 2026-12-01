@@ -19,8 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowDown,
-  ArrowUp,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -32,8 +30,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { PageScrollButtons } from '@/components/page-scroll-buttons'
 import {
   Select,
   SelectContent,
@@ -43,7 +41,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { getPageNumbers } from '@/lib/utils'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { scrollPageToEdge } from '@/lib/page-scroll'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import {
@@ -51,6 +49,7 @@ import {
   syncAliasRoutes,
   type AliasRouteSummary,
 } from './api-alias-routes'
+import { AliasRouteCard } from './alias-route-card'
 import { AliasRouteCreateDialog } from './alias-route-create-dialog'
 import { AliasRouteDialog } from './alias-route-dialog'
 import { RouteUnitsFloatingFilter } from './route-units-floating-filter'
@@ -162,23 +161,8 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
     setPage(1)
   }, [aliasSearch, selectedAliases, channelSearch, selectedChannelIds])
 
-  // The admin shell scrolls an inner container, not the window.
-  const scrollContent = (toTop: boolean) => {
-    let node: HTMLElement | null = contentRef.current
-    while (node) {
-      const style = getComputedStyle(node)
-      if (
-        /(auto|scroll)/.test(style.overflowY) &&
-        node.scrollHeight > node.clientHeight
-      ) {
-        break
-      }
-      node = node.parentElement
-    }
-    const target: Element =
-      node ?? document.scrollingElement ?? document.documentElement
-    target.scrollTo({ top: toTop ? 0 : target.scrollHeight, behavior: 'smooth' })
-  }
+  const scrollContent = (toTop: boolean) =>
+    scrollPageToEdge(contentRef.current, toTop)
 
   const toggleAlias = (alias: string) => {
     setSelectedAliases((previous) => {
@@ -245,7 +229,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
       </SettingsPageActionsPortal>
 
       <RouteUnitsFloatingFilter
-        active={active && selectedAlias === null}
+        active={active && selectedAlias === null && !createOpen}
         aliasSearch={aliasSearch}
         onAliasSearchChange={setAliasSearch}
         aliases={summaries.map((summary) => summary.alias)}
@@ -275,84 +259,26 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
         ) : (
           <>
           <div className='columns-1 gap-3 md:columns-2 xl:columns-3'>
-              {pagedSummaries.map((summary) => {
-                const pricing = pricingSummary(summary.base_pricing, t)
-                return (
-                  <button
-                    key={summary.alias}
-                    type='button'
-                    onClick={() => setSelectedAlias(summary.alias)}
-                    className='mb-3 block w-full break-inside-avoid rounded-xl border bg-background/40 p-3 text-left transition-colors hover:bg-muted/40'
-                  >
-                    <div className='flex items-start justify-between gap-3'>
-                      <div className='flex min-w-0 items-center gap-2'>
-                        {summary.icon &&
-                          (summary.icon.startsWith('http') ? (
-                            <img
-                              src={summary.icon}
-                              alt=''
-                              className='size-7 shrink-0 rounded-md'
-                            />
-                          ) : (
-                            getLobeIcon(summary.icon, 28)
-                          ))}
-                        <div className='min-w-0'>
-                          <div className='truncate text-sm font-medium'>{summary.alias}</div>
-                          {summary.description && (
-                            <div className='text-muted-foreground mt-0.5 line-clamp-2 text-xs'>
-                              {summary.description}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <Badge variant={summary.status === 1 ? 'default' : 'outline'}>
-                        {summary.status === 1 ? t('Enabled') : t('Disabled')}
-                      </Badge>
-                    </div>
-
-                    <div className='flex flex-wrap gap-1'>
-                      {(summary.route_models ?? []).slice(0, 3).map((route) => (
-                        <Badge
-                          key={`${route.channel_id}|${route.upstream_model}`}
-                          variant='outline'
-                        >
-                          {route.channel_name} → {route.upstream_model}
-                        </Badge>
-                      ))}
-                      {(summary.route_models?.length ?? 0) > 3 && (
-                        <Badge variant='outline'>
-                          +{(summary.route_models?.length ?? 0) - 3}
-                        </Badge>
-                      )}
-                    </div>
-
-                    <div className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs'>
-                      <Badge variant='secondary'>
-                        {summary.context_layer_count > 0
-                          ? t('Context tiers')
-                          : t('Priority weight')}
-                      </Badge>
-                      {pricing && <Badge variant='secondary'>{pricing.mode}</Badge>}
-                      {pricing?.detail && <span>{pricing.detail}</span>}
-                      <span>
-                        · {summary.enabled_member_count}/{summary.member_count}
-                      </span>
-                    </div>
-
-                    <div className='flex flex-wrap gap-1'>
-                      {summary.visible_groups.map((group) => (
-                        <Badge key={group} variant='outline'>
-                          {group}
-                        </Badge>
-                      ))}
-                    </div>
-                  </button>
-                )
-              })}
+              {pagedSummaries.map((summary) => (
+                <AliasRouteCard
+                  key={summary.alias}
+                  summary={summary}
+                  onSelect={setSelectedAlias}
+                  pricing={pricingSummary(summary.base_pricing, t)}
+                  statusLabel={{
+                    enabled: t('Enabled'),
+                    disabled: t('Disabled'),
+                  }}
+                  labels={{
+                    contextTiers: t('Context tiers'),
+                    priorityWeight: t('Priority weight'),
+                  }}
+                />
+              ))}
           </div>
-          <div className='mt-4 flex items-center justify-end gap-2'>
+          <div className='mt-4 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
             <div className='text-muted-foreground flex shrink-0 items-baseline gap-1.5 text-xs font-medium whitespace-nowrap sm:text-sm'>
-              <span>{t('Total:')}</span>
+              <span className='max-sm:hidden'>{t('Total:')}</span>
               <span className='text-foreground tabular-nums'>
                 {filtered.length.toLocaleString()}
               </span>
@@ -380,7 +306,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
             <div className='flex items-center gap-1'>
               <Button
                 variant='outline'
-                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0'
+                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0 max-sm:hidden'
                 onClick={() => setPage(1)}
                 disabled={currentPage <= 1}
               >
@@ -389,7 +315,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
               </Button>
               <Button
                 variant='outline'
-                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0'
+                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0 max-sm:size-7'
                 onClick={() => setPage((value) => Math.max(1, value - 1))}
                 disabled={currentPage <= 1}
               >
@@ -408,7 +334,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
                   <Button
                     key={pageNumber}
                     variant={currentPage === pageNumber ? 'default' : 'outline'}
-                    className='h-8 min-w-8 px-2 tabular-nums'
+                    className='h-8 min-w-8 px-2 tabular-nums max-sm:h-7 max-sm:min-w-7'
                     onClick={() => setPage(Number(pageNumber))}
                   >
                     {pageNumber}
@@ -417,7 +343,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
               )}
               <Button
                 variant='outline'
-                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0'
+                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0 max-sm:size-7'
                 onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
                 disabled={currentPage >= pageCount}
               >
@@ -426,7 +352,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
               </Button>
               <Button
                 variant='outline'
-                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0'
+                className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0 max-sm:hidden'
                 onClick={() => setPage(pageCount)}
                 disabled={currentPage >= pageCount}
               >
@@ -439,28 +365,10 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
         )}
       </div>
 
-      <div className='fixed right-4 bottom-6 z-40 flex flex-col gap-1'>
-        <Button
-          type='button'
-          variant='outline'
-          size='icon-sm'
-          className='bg-[var(--float-surface)] shadow-md'
-          aria-label={t('Back to top')}
-          onClick={() => scrollContent(true)}
-        >
-          <ArrowUp className='size-4' />
-        </Button>
-        <Button
-          type='button'
-          variant='outline'
-          size='icon-sm'
-          className='bg-[var(--float-surface)] shadow-md'
-          aria-label={t('Back to bottom')}
-          onClick={() => scrollContent(false)}
-        >
-          <ArrowDown className='size-4' />
-        </Button>
-      </div>
+      <PageScrollButtons
+        onTop={() => scrollContent(true)}
+        onBottom={() => scrollContent(false)}
+      />
 
       <AliasRouteDialog
         open={selectedAlias !== null}

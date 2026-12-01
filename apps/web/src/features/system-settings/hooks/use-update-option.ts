@@ -46,8 +46,9 @@ const STATUS_RELATED_KEYS = new Set([
   'general_setting.amount_unit',
 ])
 
-export function useUpdateOption() {
+export function useUpdateOption(options?: { silent?: boolean }) {
   const queryClient = useQueryClient()
+  const silent = options?.silent ?? false
 
   return useMutation({
     mutationFn: (request: UpdateOptionRequest) => updateSystemOption(request),
@@ -66,13 +67,17 @@ export function useUpdateOption() {
           }
         }
 
-        toast.success(i18next.t('Setting updated successfully'))
-      } else {
+        if (!silent) {
+          toast.success(i18next.t('Setting updated successfully'))
+        }
+      } else if (!silent) {
         toast.error(data.message || i18next.t('Failed to update setting'))
       }
     },
     onError: (error: Error) => {
-      toast.error(error.message || i18next.t('Failed to update setting'))
+      if (!silent) {
+        toast.error(error.message || i18next.t('Failed to update setting'))
+      }
     },
   })
 }

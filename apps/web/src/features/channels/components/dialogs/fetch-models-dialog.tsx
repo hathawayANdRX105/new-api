@@ -39,9 +39,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
+import { categorizeModels } from '@/lib/model-categories'
+
 import { fetchUpstreamModels, updateChannel } from '../../api'
+
 import {
-  categorizeModels,
   categorizeModelsWithRedirect,
   channelsQueryKeys,
   normalizeModelName,
