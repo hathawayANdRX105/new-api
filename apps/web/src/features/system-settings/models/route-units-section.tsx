@@ -267,7 +267,7 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
                   pricing={pricingSummary(summary.base_pricing, t)}
                   statusLabel={{
                     enabled: t('Enabled'),
-                    disabled: t('Disabled'),
+                    disabled: t('Not enabled'),
                   }}
                   labels={{
                     contextTiers: t('Context tiers'),

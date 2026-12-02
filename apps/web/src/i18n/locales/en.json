@@ -29,6 +29,7 @@
     "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.": "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.",
     "Monitor settings": "Monitor settings",
     "No enabled channels": "No enabled channels",
+    "Not enabled": "Not enabled",
     "No matching routes found.": "No matching routes found.",
     "No models configured for this channel": "No models configured for this channel",
     "No pricing overrides yet.": "No pricing overrides yet.",

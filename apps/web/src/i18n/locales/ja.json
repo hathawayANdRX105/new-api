@@ -24,6 +24,7 @@
     "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.": "24時間の可用性が無効化しきい値を下回るとモデルルートを自動で無効化し、復元しきい値以上になると自動で復元します。",
     "Monitor settings": "監視設定",
     "No enabled channels": "有効なチャネルがありません",
+    "Not enabled": "無効",
     "No matching routes found.": "一致するルートが見つかりません。",
     "No models configured for this channel": "このチャネルに設定されたモデルはありません",
     "Not probed": "未プローブ",

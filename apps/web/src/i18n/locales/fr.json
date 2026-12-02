@@ -24,6 +24,7 @@
     "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.": "Les routes de modèle sont désactivées automatiquement lorsque la disponibilité 24 h passe sous le seuil de désactivation, et restaurées au-dessus du seuil de réactivation.",
     "Monitor settings": "Paramètres de supervision",
     "No enabled channels": "Aucun canal activé",
+    "Not enabled": "Non activé",
     "No matching routes found.": "Aucune route correspondante trouvée.",
     "No models configured for this channel": "Aucun modèle configuré pour ce canal",
     "Not probed": "Non sondé",

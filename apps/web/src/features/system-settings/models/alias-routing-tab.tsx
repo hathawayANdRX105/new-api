@@ -303,47 +303,103 @@ export function AliasRoutingTab({
                   {sortedMembers.map((member) => (
                     <div
                       key={member.id}
-                      className='flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-2'
+                      className='flex flex-col gap-y-2 px-2 py-2 border-b border-border/50'
                     >
-                      <div className='min-w-0 flex-1'>
-                        <div className='truncate text-sm font-medium max-sm:whitespace-normal max-sm:break-words'>
-                          {member.channel_name} → {member.upstream_model}
+                      {/* Row 1: Channel + Upstream Model */}
+                      <div className='flex items-center gap-2 min-w-0'>
+                        {(() => {
+                          const memberChannel = channels.find(
+                            (c) => c.id === member.channel_id
+                          )
+                          const modelOptions = memberChannel
+                            ? memberChannel.models
+                                .split(',')
+                                .map((model) => model.trim())
+                                .filter(Boolean)
+                                .map((model) => ({ value: model, label: model }))
+                            : []
+                          return (
+                            <>
+                              <div className='w-40 shrink-0 sm:w-48'>
+                                <ComboboxInput
+                                  options={channels.map((channel) => ({
+                                    value: String(channel.id),
+                                    label: channel.name,
+                                    description: `#${channel.id} · ${
+                                      channel.status === 1 ? t('Enabled') : t('Disabled')
+                                    }`,
+                                  }))}
+                                  value={String(member.channel_id)}
+                                  onValueChange={(value) => {
+                                    const selected = channels.find(
+                                      (c) => String(c.id) === value
+                                    )
+                                    if (!selected) return
+                                    onUpdateMember(layer.id, member.id, {
+                                      channel_id: selected.id,
+                                      channel_name: selected.name,
+                                      upstream_model: '',
+                                    })
+                                  }}
+                                  placeholder={t('Select a channel')}
+                                  emptyText={t('No matching results')}
+                                  className='h-8'
+                                />
+                              </div>
+                              <div className='w-40 shrink-0 sm:w-52 flex-1 min-w-0'>
+                                <ComboboxInput
+                                  options={modelOptions}
+                                  value={member.upstream_model}
+                                  onValueChange={(value) =>
+                                    onUpdateMember(layer.id, member.id, {
+                                      upstream_model: value,
+                                    })
+                                  }
+                                  allowCustomValue
+                                  placeholder={t('Upstream model')}
+                                  emptyText={t('No matching results')}
+                                  className='h-8'
+                                />
+                              </div>
+                            </>
+                          )
+                        })()}
+                      </div>
+                      {/* Row 2: Priority + Weight + Delete button */}
+                      <div className='flex items-center gap-2 w-full'>
+                        <div className='flex items-center gap-2'>
+                          <label className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                            {t('Priority')}
+                            <RoutingValueInput
+                              value={member.priority}
+                              fallback={member.channel_priority}
+                              ariaLabel={t('Priority')}
+                              max={1_000_000}
+                              onCommit={(value) =>
+                                onUpdateMember(layer.id, member.id, {
+                                  priority: value,
+                                  effective_priority:
+                                    value ?? member.channel_priority,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                            {t('Weight')}
+                            <RoutingValueInput
+                              value={member.weight}
+                              fallback={member.channel_weight}
+                              ariaLabel={t('Weight')}
+                              max={1_000_000}
+                              onCommit={(value) =>
+                                onUpdateMember(layer.id, member.id, {
+                                  weight: value,
+                                  effective_weight: value ?? member.channel_weight,
+                                })
+                              }
+                            />
+                          </label>
                         </div>
-                      </div>
-                      <div className='flex shrink-0 items-center gap-2 max-sm:order-3 max-sm:w-full max-sm:flex-wrap'>
-                        <label className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                          {t('Priority')}
-                          <RoutingValueInput
-                            value={member.priority}
-                            fallback={member.channel_priority}
-                            ariaLabel={t('Priority')}
-                            max={1_000_000}
-                            onCommit={(value) =>
-                              onUpdateMember(layer.id, member.id, {
-                                priority: value,
-                                effective_priority:
-                                  value ?? member.channel_priority,
-                              })
-                            }
-                          />
-                        </label>
-                        <label className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                          {t('Weight')}
-                          <RoutingValueInput
-                            value={member.weight}
-                            fallback={member.channel_weight}
-                            ariaLabel={t('Weight')}
-                            max={1_000_000}
-                            onCommit={(value) =>
-                              onUpdateMember(layer.id, member.id, {
-                                weight: value,
-                                effective_weight: value ?? member.channel_weight,
-                              })
-                            }
-                          />
-                        </label>
-                      </div>
-                      <div className='flex shrink-0 items-center gap-1 max-sm:order-2 max-sm:self-start'>
                         <Button
                           type='button'
                           variant='ghost'

@@ -24,6 +24,7 @@
     "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.": "Маршруты моделей автоматически отключаются, когда доступность за 24 ч падает ниже порога отключения, и восстанавливаются выше порога включения.",
     "Monitor settings": "Настройки мониторинга",
     "No enabled channels": "Нет включённых каналов",
+    "Not enabled": "Не включено",
     "No matching routes found.": "Совпадающие маршруты не найдены.",
     "No models configured for this channel": "Для этого канала не настроены модели",
     "Not probed": "Не проверялось",

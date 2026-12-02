@@ -24,6 +24,7 @@
     "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.": "Tuyến mô hình tự động bị vô hiệu hóa khi khả dụng 24 giờ xuống dưới ngưỡng vô hiệu hóa, và tự động khôi phục khi vượt ngưỡng khôi phục.",
     "Monitor settings": "Cài đặt giám sát",
     "No enabled channels": "Không có kênh nào đang bật",
+    "Not enabled": "Tắt",
     "No matching routes found.": "Không tìm thấy tuyến đường phù hợp.",
     "No models configured for this channel": "Kênh này chưa cấu hình mô hình",
     "Not probed": "Chưa thăm dò",

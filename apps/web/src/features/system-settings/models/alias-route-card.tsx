@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { memo } from 'react'
 
 import { Badge } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelIconKey } from '@/lib/model-icon'
 
@@ -33,6 +34,22 @@ type AliasRouteCardProps = {
     contextTiers: string
     priorityWeight: string
   }
+}
+
+/** 卡片各分区展示上限：超出部分折叠为 +N 计数徽章。 */
+const MAX_MAPPING_BADGES = 5
+const MAX_GROUP_BADGES = 3
+
+/**
+ * Deterministic hue per label: identical labels share one color across every
+ * card, and no numeric ids leak into the UI.
+ */
+function hueColor(label: string): string {
+  let hash = 0
+  for (let i = 0; i < label.length; i++) {
+    hash = (hash * 31 + label.charCodeAt(i)) >>> 0
+  }
+  return `hsl(${hash % 360} 65% 55%)`
 }
 
 /**
@@ -63,9 +80,150 @@ export function AliasRouteIcon({
   )
 }
 
+/** Outline badge with a deterministic color dot; dots are decorative. */
+const DotBadge = memo(function DotBadge({
+  label,
+  className,
+}: {
+  label: string
+  className?: string
+}) {
+  return (
+    <Badge variant='outline' className={className}>
+      <span
+        aria-hidden
+        className='size-1.5 shrink-0 rounded-full'
+        style={{ background: hueColor(label) }}
+      />
+      {label}
+    </Badge>
+  )
+})
+
+/**
+ * Alias enable state: transparent chip, green text when enabled, muted gray
+ * "not enabled" otherwise.
+ */
+const StatusBadge = memo(function StatusBadge({
+  enabled,
+  label,
+}: {
+  enabled: boolean
+  label: { enabled: string; disabled: string }
+}) {
+  return (
+    <Badge
+      variant='ghost'
+      className={cn(
+        'shrink-0',
+        enabled ? 'text-success hover:text-success' : 'text-muted-foreground'
+      )}
+    >
+      {enabled ? label.enabled : label.disabled}
+    </Badge>
+  )
+})
+
+/** Row 1: icon, alias name, price summary under the name, status chip right. */
+const HeaderRow = memo(function HeaderRow({
+  summary,
+  pricingDetail,
+  statusLabel,
+}: {
+  summary: AliasRouteSummary
+  pricingDetail: string | null
+  statusLabel: { enabled: string; disabled: string }
+}) {
+  return (
+    <div className='mb-3 flex items-start justify-between gap-3'>
+      <div className='flex min-w-0 items-center gap-2'>
+        <AliasRouteIcon
+          icon={summary.icon}
+          alias={summary.alias}
+          upstreamModel={summary.route_models?.[0]?.upstream_model}
+        />
+        <div className='min-w-0'>
+          <div className='truncate text-sm font-medium'>{summary.alias}</div>
+          {pricingDetail && (
+            <div className='text-muted-foreground mt-0.5 truncate text-xs'>
+              {pricingDetail}
+            </div>
+          )}
+        </div>
+      </div>
+      <StatusBadge enabled={summary.status === 1} label={statusLabel} />
+    </div>
+  )
+})
+
+/** Row 2: channel → upstream-model mappings, cap with +N overflow. */
+const MappingRow = memo(function MappingRow({
+  routeModels,
+}: {
+  routeModels: NonNullable<AliasRouteSummary['route_models']>
+}) {
+  return (
+    <div className='mb-4 mt-4'>
+      <div className='flex flex-wrap gap-1'>
+        {routeModels.slice(0, MAX_MAPPING_BADGES).map((route) => (
+          <Badge
+            key={`${route.channel_id}|${route.upstream_model}`}
+            variant='outline'
+          >
+            {route.channel_name} → {route.upstream_model}
+          </Badge>
+        ))}
+        {routeModels.length > MAX_MAPPING_BADGES && (
+          <Badge variant='outline'>
+            +{routeModels.length - MAX_MAPPING_BADGES}
+          </Badge>
+        )}
+      </div>
+    </div>
+  )
+})
+
+/** Row 3: tier/billing chips then visible groups, each with a color dot. */
+const MetaRow = memo(function MetaRow({
+  tierLabel,
+  modeLabel,
+  groups,
+}: {
+  tierLabel: string
+  modeLabel: string | null
+  groups: string[]
+}) {
+  return (
+    <div className='mb-4 flex flex-wrap items-center gap-1.5'>
+      <DotBadge label={tierLabel} />
+      {modeLabel && <DotBadge label={modeLabel} />}
+      {groups.slice(0, MAX_GROUP_BADGES).map((group) => (
+        <DotBadge key={group} label={group} />
+      ))}
+      {groups.length > MAX_GROUP_BADGES && (
+        <Badge variant='outline'>+{groups.length - MAX_GROUP_BADGES}</Badge>
+      )}
+    </div>
+  )
+})
+
+/** Row 4: description clamped to three lines with ellipsis. */
+const DescriptionText = memo(function DescriptionText({
+  description,
+}: {
+  description: string
+}) {
+  return (
+    <div className='text-muted-foreground line-clamp-3 text-xs'>
+      {description}
+    </div>
+  )
+})
+
 /**
  * One alias in the route-units grid. Memoized so typing in the filter box
- * only re-renders the cards whose data actually changed.
+ * only re-renders the cards whose data actually changed; composed from row
+ * components so each section stays independent.
  */
 export const AliasRouteCard = memo(function AliasRouteCard({
   summary,
@@ -75,68 +233,27 @@ export const AliasRouteCard = memo(function AliasRouteCard({
   labels,
 }: AliasRouteCardProps) {
   const routeModels = summary.route_models ?? []
+  const tierLabel =
+    summary.context_layer_count > 0 ? labels.contextTiers : labels.priorityWeight
 
   return (
     <button
       type='button'
       onClick={() => onSelect(summary.alias)}
-      className='mb-3 block w-full break-inside-avoid rounded-xl border bg-background/40 p-3 text-left transition-colors hover:bg-muted/40'
+      className='mb-3 block w-full break-inside-avoid rounded-xl border bg-background/40 p-4 text-left transition-colors hover:bg-muted/40'
     >
-      <div className='flex items-start justify-between gap-3'>
-        <div className='flex min-w-0 items-center gap-2'>
-          <AliasRouteIcon
-            icon={summary.icon}
-            alias={summary.alias}
-            upstreamModel={routeModels[0]?.upstream_model}
-          />
-          <div className='min-w-0'>
-            <div className='truncate text-sm font-medium'>{summary.alias}</div>
-            {summary.description && (
-              <div className='text-muted-foreground mt-0.5 line-clamp-2 text-xs'>
-                {summary.description}
-              </div>
-            )}
-          </div>
-        </div>
-        <Badge variant={summary.status === 1 ? 'default' : 'outline'}>
-          {summary.status === 1 ? statusLabel.enabled : statusLabel.disabled}
-        </Badge>
-      </div>
-
-      <div className='flex flex-wrap gap-1'>
-        {routeModels.slice(0, 3).map((route) => (
-          <Badge
-            key={`${route.channel_id}|${route.upstream_model}`}
-            variant='outline'
-          >
-            {route.channel_name} → {route.upstream_model}
-          </Badge>
-        ))}
-        {routeModels.length > 3 && (
-          <Badge variant='outline'>+{routeModels.length - 3}</Badge>
-        )}
-      </div>
-
-      <div className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs'>
-        <Badge variant='secondary'>
-          {summary.context_layer_count > 0
-            ? labels.contextTiers
-            : labels.priorityWeight}
-        </Badge>
-        {pricing && <Badge variant='secondary'>{pricing.mode}</Badge>}
-        {pricing?.detail && <span>{pricing.detail}</span>}
-        <span>
-          · {summary.enabled_member_count}/{summary.member_count}
-        </span>
-      </div>
-
-      <div className='flex flex-wrap gap-1'>
-        {summary.visible_groups.map((group) => (
-          <Badge key={group} variant='outline'>
-            {group}
-          </Badge>
-        ))}
-      </div>
+      <HeaderRow
+        summary={summary}
+        pricingDetail={pricing?.detail ?? null}
+        statusLabel={statusLabel}
+      />
+      <MappingRow routeModels={routeModels} />
+      <MetaRow
+        tierLabel={tierLabel}
+        modeLabel={pricing?.mode ?? null}
+        groups={summary.visible_groups}
+      />
+      {summary.description && <DescriptionText description={summary.description} />}
     </button>
   )
 })

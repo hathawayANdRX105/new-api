@@ -29,6 +29,7 @@
     "Model routes are disabled automatically when 24h availability drops below the disable threshold, and restored above the enable threshold.": "模型 24h 可用率跌破禁用阈值时自动禁用该模型路由，回升到恢复阈值以上时自动恢复。",
     "Monitor settings": "监控设置",
     "No enabled channels": "没有启用的渠道",
+    "Not enabled": "不启用",
     "No matching routes found.": "未找到匹配的路由",
     "No models configured for this channel": "该渠道未配置模型",
     "No pricing overrides yet.": "暂无覆盖定价。",
