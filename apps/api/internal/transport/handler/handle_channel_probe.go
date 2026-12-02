@@ -890,6 +890,42 @@ func buildTestRequest(model string, endpointType string, channel *channelpkg.Cha
 	return testRequest
 }
 
+// recordChannelTestFailureLog writes the error-log row for a failed manual
+// channel test. Manual tests have no trace in the logs table otherwise: the
+// relay error path only fires for real traffic, so an upstream rejection seen
+// in the test dialog could never be correlated with a log row afterwards.
+// The row is system-attributed like the success path's consume log, so a
+// test never counts as the operator's own error traffic. Pre-flight failures
+// (unsupported channel type, user-cache errors) have no synthetic context
+// and stay unlogged — nothing reached the channel.
+func recordChannelTestFailureLog(result testResult, channel *channelpkg.Channel, testModel string, testUserID int, isStream bool, elapsed time.Duration) {
+	if !constant.ErrorLogEnabled || result.context == nil {
+		return
+	}
+	if result.localErr == nil && result.newAPIError == nil {
+		return
+	}
+	if result.newAPIError != nil && !types.IsRecordErrorLog(result.newAPIError) {
+		return
+	}
+	content := ""
+	other := map[string]interface{}{
+		"request_path": "channel_test",
+		"channel_id":   channel.Id,
+		"channel_name": channel.Name,
+		"channel_type": channel.Type,
+	}
+	if result.newAPIError != nil {
+		content = result.newAPIError.MaskSensitiveErrorWithStatusCode()
+		other["error_type"] = result.newAPIError.GetErrorType()
+		other["error_code"] = result.newAPIError.GetErrorCode()
+		other["status_code"] = result.newAPIError.StatusCode
+	} else {
+		content = common.MaskSensitiveInfo(result.localErr.Error())
+	}
+	usagedomain.RecordErrorLog(result.context, testUserID, channel.Id, testModel, "模型测试", content, 0, int(elapsed.Seconds()), isStream, result.context.GetString("group"), other, true)
+}
+
 func TestChannel(c contract.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -920,6 +956,7 @@ func TestChannel(c contract.Context) {
 	tik := time.Now()
 	requestCtx := c.Context()
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream, nil)
+	recordChannelTestFailureLog(result, channel, testModel, testUserID, isStream, time.Since(tik))
 	if result.localErr != nil {
 		resp := common.H{
 			"success": false,

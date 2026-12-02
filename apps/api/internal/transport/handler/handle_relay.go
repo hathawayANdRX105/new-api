@@ -922,7 +922,7 @@ func processChannelError(c contract.Context, channelError types.ChannelError, er
 			startTime = time.Now()
 		}
 		useTimeSeconds := int(time.Since(startTime).Seconds())
-		usage.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetCtxKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+		usage.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetCtxKeyBool(c, constant.ContextKeyIsStream), userGroup, other, false)
 	}
 
 }
