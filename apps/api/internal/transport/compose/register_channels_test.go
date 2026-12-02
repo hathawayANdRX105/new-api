@@ -24,6 +24,7 @@ func TestChannelDeleteRoutesUseSensitiveWritePermission(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodDelete, "/:id", policy.ChannelSensitiveWrite, handler.DeleteChannel)
 	assertChannelRoutePermission(t, http.MethodPost, "/batch", policy.ChannelSensitiveWrite, handler.DeleteChannelBatch)
 	assertChannelRoutePermission(t, http.MethodDelete, "/disabled", policy.ChannelSensitiveWrite, handler.DeleteDisabledChannel)
+	assertChannelRoutePermission(t, http.MethodDelete, "/alias_routes/:alias", policy.ChannelSensitiveWrite, handler.DeleteAliasRoute)
 	assertChannelRoutePermission(t, http.MethodPut, "/", policy.ChannelWrite, handler.UpdateChannel)
 	assertChannelRoutePermission(t, http.MethodPut, "/tag", policy.ChannelWrite, handler.EditTagChannels)
 	assertChannelRoutePermission(t, http.MethodPost, "/batch/tag", policy.ChannelWrite, handler.BatchSetChannelTag)

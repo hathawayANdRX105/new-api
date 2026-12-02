@@ -1,4 +1,5 @@
 DELETE /api/channel/:id
+DELETE /api/channel/alias_routes/:alias
 DELETE /api/channel/disabled
 DELETE /api/channel/model_routing
 DELETE /api/channel/ollama/delete

@@ -15,7 +15,7 @@ import (
 )
 
 func TestRegisteredRoutesMatchSnapshot(t *testing.T) {
-	assert.Equal(t, 430, totalSnapshotRoutes(t), "route snapshot count after upstream account, model mapping/tag pickers, probe, compensation, wallpaper refresh, invitation reward, jailbreak, pricing analysis, manual upstream price and channel/model routing endpoints")
+	assert.Equal(t, 431, totalSnapshotRoutes(t), "route snapshot count after upstream account, model mapping/tag pickers, probe, compensation, wallpaper refresh, invitation reward, jailbreak, pricing analysis, manual upstream price and channel/model routing endpoints")
 	for _, tc := range []struct {
 		group    string
 		register func(contract.Engine)

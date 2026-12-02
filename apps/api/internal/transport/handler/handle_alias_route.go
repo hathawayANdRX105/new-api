@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -107,6 +108,25 @@ func CreateAliasRoute(c contract.Context) {
 		return
 	}
 	common.ApiSuccess(c, detail)
+}
+
+// DeleteAliasRoute removes an alias route tree. The alias comes from the path so
+// names with brackets or non-ASCII characters resolve to their rows.
+func DeleteAliasRoute(c contract.Context) {
+	alias := aliasParam(c)
+	if alias == "" {
+		c.JSON(http.StatusBadRequest, common.H{"success": false, "message": "alias is required"})
+		return
+	}
+	if err := catalogpkg.DeleteAliasRoute(alias); err != nil {
+		if errors.Is(err, catalogpkg.ErrAliasRouteNotFound) {
+			c.JSON(http.StatusNotFound, common.H{"success": false, "message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, common.H{"success": false, "message": err.Error()})
+		return
+	}
+	common.ApiSuccess(c, common.H{"success": true})
 }
 
 // SyncAliasRoutes reprovisions every channel's alias side and replays every

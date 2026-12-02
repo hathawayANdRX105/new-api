@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -36,6 +37,7 @@ import { useSystemOptions } from '../hooks/use-system-options'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 import {
+  deleteAliasRoute,
   getAliasRoute,
   getAliasRouteMeta,
   saveAliasRoute,
@@ -146,6 +148,8 @@ export function AliasRouteDialog({
   )
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [memberEditor, setMemberEditor] = useState<MemberEditorState | null>(
     null,
   )
@@ -458,6 +462,22 @@ export function AliasRouteDialog({
     }
   }
 
+  const remove = async () => {
+    if (!detail) return
+    setDeleting(true)
+    try {
+      await deleteAliasRoute(detail.alias)
+      setDeleteConfirmOpen(false)
+      onSaved()
+      onOpenChange(false)
+    } catch {
+      // The HTTP client already toasts the backend message; keep the dialog
+      // open so the alias can be retried or copied.
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   const renderDialogBody = () => {
     if (loading) {
       return (
@@ -525,6 +545,14 @@ export function AliasRouteDialog({
               </Button>
               <Button
                 type='button'
+                variant='destructive'
+                onClick={() => setDeleteConfirmOpen(true)}
+                disabled={deleting || !detail}
+              >
+                {t('Delete')}
+              </Button>
+              <Button
+                type='button'
                 onClick={() => void save()}
                 disabled={saving || !detail}
               >
@@ -534,7 +562,7 @@ export function AliasRouteDialog({
           }
           className='flex max-h-[92dvh] flex-col gap-4 overflow-hidden rounded-lg max-sm:max-h-dvh max-sm:rounded-none sm:max-w-6xl'
         >
-          <DialogHeader className='flex-row flex-wrap items-center gap-x-4 gap-y-2 pr-40 max-sm:min-w-0 max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:pr-0'>
+          <DialogHeader className='flex-row flex-wrap items-center gap-x-4 gap-y-2 pr-56 max-sm:min-w-0 max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:pr-0'>
             <DialogTitle className='max-sm:min-w-0 max-sm:max-w-[calc(100vw_-_8.5rem)] max-sm:truncate'>
               {alias || t('Alias')}
             </DialogTitle>
@@ -587,6 +615,20 @@ export function AliasRouteDialog({
         editData={aliasPricingData}
         panelRef={pricingRef}
         onCommit={() => void commitPricingDraft()}
+      />
+
+      <ConfirmDialog
+        open={deleteConfirmOpen}
+        onOpenChange={setDeleteConfirmOpen}
+        title={t('Delete Alias')}
+        desc={t(
+          'Are you sure you want to delete alias "{{name}}"? This action cannot be undone.',
+          { name: detail?.alias ?? '' },
+        )}
+        confirmText={t('Delete')}
+        destructive
+        isLoading={deleting}
+        handleConfirm={() => void remove()}
       />
     </>
   )

@@ -636,6 +636,63 @@ func SaveAliasRouteConfig(input AliasRouteConfigInput) error {
 	return nil
 }
 
+// ErrAliasRouteNotFound reports an alias with no profile row. The delete handler
+// maps it to 404 so removing an alias that is already gone is not a server error.
+var ErrAliasRouteNotFound = errors.New("alias not found")
+
+// DeleteAliasRoute removes one alias route tree and its visibility in a single
+// gateway mutation. The route pricing contracts, members, layers and profile go
+// together with the alias's ability rows, so a half-deleted alias can never be
+// listed or serve traffic. The caller refreshes the cache after commit.
+func DeleteAliasRoute(alias string) error {
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		return errors.New("alias is required")
+	}
+	_, err := MutateGatewayRouting(func(tx *gorm.DB) error {
+		var profile ModelAliasProfile
+		err := dbx.LockForUpdate(tx).Where("alias = ?", alias).Take(&profile).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAliasRouteNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var layerIDs []int
+		if err := tx.Model(&ModelAliasRouteLayer{}).Where("alias = ?", alias).Pluck("id", &layerIDs).Error; err != nil {
+			return err
+		}
+		if len(layerIDs) > 0 {
+			var memberIDs []int
+			if err := tx.Model(&ModelAliasRouteMember{}).Where("layer_id IN ?", layerIDs).Pluck("id", &memberIDs).Error; err != nil {
+				return err
+			}
+			if len(memberIDs) > 0 {
+				if err := tx.Where("member_id IN ?", memberIDs).Delete(&ModelAliasRoutePricing{}).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Where("layer_id IN ?", layerIDs).Delete(&ModelAliasRouteMember{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("alias = ?", alias).Delete(&ModelAliasRouteLayer{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("alias = ?", alias).Delete(&ModelAliasProfile{}).Error; err != nil {
+			return err
+		}
+		// An alias without members has no ability rows left to grant; the save
+		// path's helper drops them and returns before it would re-insert any.
+		return rebuildAliasAbilitiesWithTx(tx, alias, nil, nil)
+	})
+	if err != nil {
+		return err
+	}
+	InitChannelCache()
+	return nil
+}
+
 func ListAliasRouteSummaries() ([]AliasRouteSummary, error) {
 	var profiles []ModelAliasProfile
 	if err := dbx.DB.Find(&profiles).Error; err != nil {

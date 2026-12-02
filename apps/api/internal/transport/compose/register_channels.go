@@ -63,6 +63,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/alias_routes/sync", permission: policy.ChannelWrite, handler: handler.SyncAliasRoutes},
 	{method: http.MethodGet, path: "/alias_routes/:alias", permission: policy.ChannelRead, handler: handler.GetAliasRoute},
 	{method: http.MethodPut, path: "/alias_routes/:alias", permission: policy.ChannelWrite, handler: handler.SaveAliasRoute},
+	{method: http.MethodDelete, path: "/alias_routes/:alias", permission: policy.ChannelSensitiveWrite, handler: handler.DeleteAliasRoute},
 	{method: http.MethodGet, path: "/alias_routes/:alias/meta", permission: policy.ChannelRead, handler: handler.GetAliasRouteMeta},
 	{method: http.MethodPut, path: "/alias_routes/:alias/meta", permission: policy.ChannelWrite, handler: handler.SaveAliasRouteMeta},
 	{method: http.MethodGet, path: "/tags", permission: policy.ChannelRead, handler: handler.GetAllChannelTags},

@@ -149,6 +149,10 @@ export async function saveAliasRoute(config: AliasRouteConfig): Promise<void> {
   await api.put(`/api/channel/alias_routes/${encodeURIComponent(config.alias)}`, config)
 }
 
+export async function deleteAliasRoute(alias: string): Promise<void> {
+  await api.delete(`/api/channel/alias_routes/${encodeURIComponent(alias)}`)
+}
+
 export async function createAliasRoute(
   payload: AliasRouteCreatePayload,
 ): Promise<AliasRouteDetail> {
