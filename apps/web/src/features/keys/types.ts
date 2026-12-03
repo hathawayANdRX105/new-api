@@ -81,11 +81,13 @@ export interface GetApiKeysResponse {
   }
 }
 
-export interface SearchApiKeysParams {
-  keyword?: string
-  token?: string
-  p?: number
-  size?: number
+export interface GetAllApiKeysResponse {
+  success: boolean
+  message?: string
+  data?: {
+    items: ApiKey[]
+    total: number
+  }
 }
 
 export interface ApiKeyFormData {
@@ -111,9 +113,4 @@ export interface TokenAutoGroupsConfig {
 // Dialog Types
 // ============================================================================
 
-export type ApiKeysDialogType =
-  | 'create'
-  | 'update'
-  | 'delete'
-  | 'batch-delete'
-  | 'cc-switch'
+export type ApiKeysDialogType = 'create' | 'update' | 'delete' | 'cc-switch'

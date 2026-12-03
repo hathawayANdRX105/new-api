@@ -27,6 +27,7 @@ import {
   Activity,
   type LucideIcon,
 } from 'lucide-react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { IconBadgeTone } from '@/components/ui/icon-badge'
@@ -99,31 +100,41 @@ export function useSummaryCardsConfig(totals: {
 }) {
   const { t } = useTranslation()
 
-  return [
-    {
-      key: 'todayUsage',
-      title: t('Last 24h usage'),
-      value: totals.todayUsageDisplay,
-      description: totals.currencyEnabled
-        ? `${t('Consumed in the last 24 hours')} (${totals.currencyLabel})`
-        : t('Consumed in the last 24 hours'),
-      icon: Flame,
-    },
-    {
-      key: 'usage',
-      title: t('Historical Usage'),
-      value: totals.usedDisplay,
-      description: totals.currencyEnabled
-        ? `${t('Total consumed')} (${totals.currencyLabel})`
-        : t('Total consumed quota'),
-      icon: TrendingUp,
-    },
-    {
-      key: 'requests',
-      title: t('Request Count'),
-      value: totals.requestCountDisplay,
-      description: t('Total requests made'),
-      icon: Activity,
-    },
-  ]
+  return useMemo(
+    () => [
+      {
+        key: 'todayUsage',
+        title: t('Last 24h usage'),
+        value: totals.todayUsageDisplay,
+        description: totals.currencyEnabled
+          ? `${t('Consumed in the last 24 hours')} (${totals.currencyLabel})`
+          : t('Consumed in the last 24 hours'),
+        icon: Flame,
+      },
+      {
+        key: 'usage',
+        title: t('Historical Usage'),
+        value: totals.usedDisplay,
+        description: totals.currencyEnabled
+          ? `${t('Total consumed')} (${totals.currencyLabel})`
+          : t('Total consumed quota'),
+        icon: TrendingUp,
+      },
+      {
+        key: 'requests',
+        title: t('Request Count'),
+        value: totals.requestCountDisplay,
+        description: t('Total requests made'),
+        icon: Activity,
+      },
+    ],
+    [
+      t,
+      totals.currencyEnabled,
+      totals.currencyLabel,
+      totals.requestCountDisplay,
+      totals.todayUsageDisplay,
+      totals.usedDisplay,
+    ]
+  )
 }

@@ -18,58 +18,40 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { CopyButton } from '@/components/copy-button'
 import { SectionPageLayout } from '@/components/layout'
 import { Card, CardContent } from '@/components/ui/card'
-import { useStatus } from '@/hooks/use-status'
+import { SummaryMetricCards } from '@/features/dashboard/components/ui/summary-metric-cards'
+import { useSummaryMetrics } from '@/features/dashboard/hooks/use-summary-metrics'
 
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
+import { ApiKeysList } from './components/api-keys-list'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
 import { ApiKeysProvider } from './components/api-keys-provider'
-import { ApiKeysTable } from './components/api-keys-table'
+import { ApiUrlsPopover } from './components/api-urls-popover'
 
 export function ApiKeys() {
   const { t } = useTranslation()
-  const { status } = useStatus()
-
-  const configuredAddress =
-    status?.server_address ??
-    status?.serverAddress ??
-    status?.data?.server_address ??
-    status?.data?.serverAddress
-  const serverAddress =
-    typeof configuredAddress === 'string' && configuredAddress
-      ? configuredAddress.replace(/\/+$/, '')
-      : window.location.origin
+  const { items, loading } = useSummaryMetrics()
 
   return (
     <ApiKeysProvider>
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>
-          <span className='flex min-w-0 items-center gap-2'>
-            <span className='shrink-0'>{t('Keys')}</span>
-            <CopyButton
-              value={serverAddress}
-              trailingIcon
-              size='sm'
-              className='ml-auto h-auto min-h-7 min-w-0 shrink justify-start gap-1.5 rounded-md px-2 py-1 font-mono text-xs text-muted-foreground'
-              iconClassName='shrink-0'
-              tooltip={t('Copy to clipboard')}
-              aria-label={t('Copy to clipboard')}
-            >
-              <span className='min-w-0 truncate'>{serverAddress}</span>
-            </CopyButton>
-          </span>
-        </SectionPageLayout.Title>
+        <SectionPageLayout.Title>{t('Keys')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <ApiKeysPrimaryButtons />
+          <div className='flex items-center gap-2'>
+            <ApiUrlsPopover />
+            <ApiKeysPrimaryButtons />
+          </div>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <Card className='h-full min-h-0 gap-0 py-0'>
-            <CardContent className='flex min-h-0 flex-1 flex-col p-3 sm:p-4'>
-              <ApiKeysTable />
-            </CardContent>
-          </Card>
+          <div className='flex min-h-0 flex-1 flex-col gap-3'>
+            <SummaryMetricCards items={items} loading={loading} />
+            <Card className='flex min-h-0 flex-1 flex-col gap-0 py-0'>
+              <CardContent className='flex min-h-0 flex-1 flex-col gap-2 p-3 sm:p-4'>
+                <ApiKeysList />
+              </CardContent>
+            </Card>
+          </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
