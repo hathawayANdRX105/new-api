@@ -14,13 +14,32 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// Alias status is the plaza visibility switch. Only the explicit disabled
+// value hides an alias: the zero value keeps every pre-existing row and every
+// fixture that omits the field visible, so the column can be added without a
+// data migration.
+const (
+	AliasStatusEnabled  = 1
+	AliasStatusDisabled = 2
+)
+
+func aliasStatusEnabled(status int) bool {
+	return status != AliasStatusDisabled
+}
+
 // ModelAliasProfile stores alias-level configuration that does not belong to a
 // channel. Model metadata and base pricing keep their existing storage for now;
 // this profile owns visibility and the route tree root.
+//
+// Groups belong to the alias alone: VisibleGroups is the only group dimension
+// that grants ability rows. A channel's own group list no longer contributes.
 type ModelAliasProfile struct {
 	Alias         string `json:"alias" gorm:"size:255;primaryKey;autoIncrement:false"`
 	VisibleGroups string `json:"visible_groups" gorm:"type:text"`
-	UpdatedAt     int64  `json:"updated_at" gorm:"bigint"`
+	// Status hides the alias from the plaza and revokes its ability rows when
+	// set to AliasStatusDisabled.
+	Status    int   `json:"status" gorm:"not null;default:1"`
+	UpdatedAt int64 `json:"updated_at" gorm:"bigint"`
 }
 
 func (ModelAliasProfile) TableName() string { return "model_alias_profiles" }
@@ -127,9 +146,12 @@ type AliasRoutePricingInput struct {
 }
 
 type AliasRouteConfigInput struct {
-	Alias         string                 `json:"alias"`
-	VisibleGroups []string               `json:"visible_groups"`
-	Layers        []AliasRouteLayerInput `json:"layers"`
+	Alias         string   `json:"alias"`
+	VisibleGroups []string `json:"visible_groups"`
+	// Status omits as "leave the stored status alone" so the routing editor can
+	// save a route tree without restating visibility.
+	Status *int                   `json:"status,omitempty"`
+	Layers []AliasRouteLayerInput `json:"layers"`
 }
 
 type AliasRouteChannelSummary struct {
@@ -180,6 +202,7 @@ type AliasRouteLayerDetail struct {
 type AliasRouteDetail struct {
 	Alias         string                  `json:"alias"`
 	VisibleGroups []string                `json:"visible_groups"`
+	Status        int                     `json:"status"`
 	BasePricing   *Pricing                `json:"base_pricing,omitempty"`
 	Layers        []AliasRouteLayerDetail `json:"layers"`
 }
@@ -238,19 +261,16 @@ func unknownVisibleGroups(groups []string) []string {
 	return unknown
 }
 
-// aliasVisibilityMode selects how an alias's visible groups become ability
-// rows. The default, "alias", grants exactly the alias's own visible groups:
-// the alias is the public model entity, so a group that may see the alias may
-// reach every enabled member of it. "intersection" restores the previous
-// behavior (visible groups ∩ member channel groups) as a rollback switch.
-func aliasVisibilityMode() string {
-	return common.GetEnvOrDefaultString("ALIAS_VISIBILITY_MODE", "alias")
-}
-
 func validateAliasRouteConfig(input AliasRouteConfigInput) error {
 	alias := strings.TrimSpace(input.Alias)
 	if alias == "" {
 		return errors.New("alias is required")
+	}
+	// Zero means "leave the stored status alone", matching CreateAliasRoute and
+	// SaveAliasRouteConfig's write path; only a non-zero value is validated.
+	if input.Status != nil && *input.Status != 0 &&
+		*input.Status != AliasStatusEnabled && *input.Status != AliasStatusDisabled {
+		return fmt.Errorf("invalid alias status %d", *input.Status)
 	}
 	if unknown := unknownVisibleGroups(input.VisibleGroups); len(unknown) > 0 {
 		return fmt.Errorf("unknown visible groups: %s", strings.Join(unknown, ","))
@@ -359,16 +379,17 @@ type abilityKey struct {
 }
 
 // rebuildAliasAbilitiesWithTx replaces the ability rows of alias from its
-// visibility and route members. Visibility is the alias's own visible_groups
-// unless ALIAS_VISIBILITY_MODE=intersection is set. A member contributes a row
-// for every visible group; the row is enabled only when the member is enabled,
-// the channel is enabled, and the durable per-(channel, alias) disable table
-// does not veto it.
-func rebuildAliasAbilitiesWithTx(tx *gorm.DB, alias string, visibleGroups []string, members []ModelAliasRouteMember) error {
+// visibility, status and route members. Groups are granted by the alias's own
+// visible_groups only: a channel's group list is not part of this decision, so
+// there is exactly one place an operator assigns groups. A member contributes a
+// row for every visible group; the row is enabled only when the alias is
+// enabled, the member is enabled, the channel is enabled, and the durable
+// per-(channel, alias) disable table does not veto it.
+func rebuildAliasAbilitiesWithTx(tx *gorm.DB, alias string, visibleGroups []string, members []ModelAliasRouteMember, enabledAlias bool) error {
 	if err := tx.Where("model = ?", alias).Delete(&Ability{}).Error; err != nil {
 		return err
 	}
-	if len(members) == 0 || len(visibleGroups) == 0 {
+	if !enabledAlias || len(members) == 0 || len(visibleGroups) == 0 {
 		return nil
 	}
 	channelIDs := make([]int, 0, len(members))
@@ -392,17 +413,6 @@ func rebuildAliasAbilitiesWithTx(tx *gorm.DB, alias string, visibleGroups []stri
 	if err != nil {
 		return err
 	}
-	intersection := aliasVisibilityMode() == "intersection"
-	channelGroups := make(map[int]map[string]struct{}, len(channels))
-	if intersection {
-		for i := range channels {
-			groups := make(map[string]struct{})
-			for _, group := range channels[i].GetGroups() {
-				groups[group] = struct{}{}
-			}
-			channelGroups[channels[i].Id] = groups
-		}
-	}
 	abilities := make(map[abilityKey]Ability, len(members))
 	for _, member := range members {
 		channel := channelByID[member.ChannelId]
@@ -417,16 +427,7 @@ func rebuildAliasAbilitiesWithTx(tx *gorm.DB, alias string, visibleGroups []stri
 			enabled = false
 			autoDisabled = auto
 		}
-		groups := visibleGroups
-		if intersection {
-			groups = make([]string, 0, len(visibleGroups))
-			for _, group := range visibleGroups {
-				if _, ok := channelGroups[member.ChannelId][group]; ok {
-					groups = append(groups, group)
-				}
-			}
-		}
-		for _, group := range groups {
+		for _, group := range visibleGroups {
 			key := abilityKey{group: group, channelID: member.ChannelId}
 			current, exists := abilities[key]
 			if !exists {
@@ -473,13 +474,13 @@ func rebuildAliasAbilitiesWithTx(tx *gorm.DB, alias string, visibleGroups []stri
 }
 
 // RebuildAliasAbilitiesForChannel refreshes the ability rows of every alias
-// that routes through channelID. A channel edit changes the group list and the
-// status the alias visibility intersection is computed from, but the channel
-// write path has no alias knowledge; this resolves the affected aliases from
-// their route members and replays the same delete-and-reinsert
-// SaveAliasRouteConfig uses. It never resyncs channel routes, so it cannot
-// recurse into SyncChannelModelRoutesWithTx. No-op when the channel belongs to
-// no alias or the alias tables are absent from the database.
+// that routes through channelID. A channel edit changes the channel status and
+// the durable per-(channel, alias) disable table, but the channel write path
+// has no alias knowledge; this resolves the affected aliases from their route
+// members and replays the same delete-and-reinsert SaveAliasRouteConfig uses.
+// It never resyncs channel routes, so it cannot recurse into
+// SyncChannelModelRoutesWithTx. No-op when the channel belongs to no alias or
+// the alias tables are absent from the database.
 func RebuildAliasAbilitiesForChannel(tx *gorm.DB, channelID int) error {
 	if tx == nil {
 		return gorm.ErrInvalidTransaction
@@ -548,7 +549,7 @@ func rebuildAliasAbilitiesForAliasWithTx(tx *gorm.DB, alias string) error {
 			return err
 		}
 	}
-	return rebuildAliasAbilitiesWithTx(tx, alias, splitAliasGroups(profile.VisibleGroups), members)
+	return rebuildAliasAbilitiesWithTx(tx, alias, splitAliasGroups(profile.VisibleGroups), members, aliasStatusEnabled(profile.Status))
 }
 
 // SaveAliasRouteConfig replaces one alias route tree and its visibility in a
@@ -589,10 +590,16 @@ func SaveAliasRouteConfig(input AliasRouteConfigInput) error {
 
 		profile.Alias = input.Alias
 		profile.VisibleGroups = strings.Join(input.VisibleGroups, ",")
+		if input.Status != nil && *input.Status != 0 {
+			profile.Status = *input.Status
+		}
+		if profile.Status == 0 {
+			profile.Status = AliasStatusEnabled
+		}
 		profile.UpdatedAt = common.GetTimestamp()
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "alias"}},
-			DoUpdates: clause.AssignmentColumns([]string{"visible_groups", "updated_at"}),
+			DoUpdates: clause.AssignmentColumns([]string{"visible_groups", "status", "updated_at"}),
 		}).Create(&profile).Error; err != nil {
 			return err
 		}
@@ -627,7 +634,24 @@ func SaveAliasRouteConfig(input AliasRouteConfigInput) error {
 				allMembers = append(allMembers, member)
 			}
 		}
-		return rebuildAliasAbilitiesWithTx(tx, input.Alias, input.VisibleGroups, allMembers)
+		if err := rebuildAliasAbilitiesWithTx(tx, input.Alias, input.VisibleGroups, allMembers, aliasStatusEnabled(profile.Status)); err != nil {
+			return err
+		}
+		// The alias save just changed this alias's ability rows, and route rows
+		// mirror the ability table. Re-derive them for every member channel so a
+		// channel whose alias became visible (or hidden) is reflected in the route
+		// rows immediately instead of waiting for an unrelated channel edit.
+		seenChannels := make(map[int]struct{}, len(allMembers))
+		for _, member := range allMembers {
+			if _, ok := seenChannels[member.ChannelId]; ok {
+				continue
+			}
+			seenChannels[member.ChannelId] = struct{}{}
+			if err := deriveRouteEnabledFromAbilities(tx, member.ChannelId); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -684,7 +708,7 @@ func DeleteAliasRoute(alias string) error {
 		}
 		// An alias without members has no ability rows left to grant; the save
 		// path's helper drops them and returns before it would re-insert any.
-		return rebuildAliasAbilitiesWithTx(tx, alias, nil, nil)
+		return rebuildAliasAbilitiesWithTx(tx, alias, nil, nil, false)
 	})
 	if err != nil {
 		return err
@@ -746,9 +770,15 @@ func ListAliasRouteSummaries() ([]AliasRouteSummary, error) {
 	result := make([]AliasRouteSummary, 0, len(aliases))
 	for _, alias := range aliases {
 		profile := profileByAlias[alias]
-		summary := AliasRouteSummary{Alias: alias, VisibleGroups: splitAliasGroups(profile.VisibleGroups), LayerCount: layerCount[alias], Status: 1}
+		summary := AliasRouteSummary{Alias: alias, VisibleGroups: splitAliasGroups(profile.VisibleGroups), LayerCount: layerCount[alias], Status: profile.Status}
+		if summary.Status == 0 {
+			summary.Status = AliasStatusEnabled
+		}
+		// The alias profile owns plaza visibility; the models row only supplies
+		// descriptive metadata. Overwriting Status from the model row would let a
+		// stale metadata flag contradict the alias's own switch.
 		if model, ok := modelByAlias[alias]; ok {
-			summary.Description, summary.Icon, summary.Tags, summary.Status = model.Description, model.Icon, model.Tags, model.Status
+			summary.Description, summary.Icon, summary.Tags = model.Description, model.Icon, model.Tags
 		}
 		if pricing, ok := pricingByAlias[alias]; ok {
 			pricingCopy := pricing
@@ -875,7 +905,10 @@ func GetAliasRouteDetail(alias string) (*AliasRouteDetail, error) {
 		}
 		membersByLayer[member.LayerId] = append(membersByLayer[member.LayerId], detail)
 	}
-	detail := &AliasRouteDetail{Alias: alias, VisibleGroups: splitAliasGroups(profile.VisibleGroups)}
+	detail := &AliasRouteDetail{Alias: alias, VisibleGroups: splitAliasGroups(profile.VisibleGroups), Status: profile.Status}
+	if detail.Status == 0 {
+		detail.Status = AliasStatusEnabled
+	}
 	for _, pricing := range GetPricing() {
 		if pricing.ModelName == alias {
 			copy := pricing
@@ -1009,7 +1042,7 @@ func MigrateLegacyAliasRoutes() error {
 				groups = append(groups, group)
 			}
 			sort.Strings(groups)
-			profile := ModelAliasProfile{Alias: alias, VisibleGroups: strings.Join(groups, ","), UpdatedAt: common.GetTimestamp()}
+			profile := ModelAliasProfile{Alias: alias, VisibleGroups: strings.Join(groups, ","), Status: AliasStatusEnabled, UpdatedAt: common.GetTimestamp()}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&profile).Error; err != nil {
 				return err
 			}
@@ -1099,16 +1132,20 @@ func MigrateLegacyAliasRoutes() error {
 
 // ensureAliasProfileWithTx creates the profile of alias when it does not exist
 // yet. An existing profile is left untouched: channel sync must never resurrect
-// a visible group an administrator removed, and the legacy union backfill lives
-// in migration 3 instead. existing is the prefetched profile, or nil.
-func ensureAliasProfileWithTx(tx *gorm.DB, alias string, groups []string, existing *ModelAliasProfile) error {
+// a visible group or a status an administrator changed. existing is the
+// prefetched profile, or nil.
+//
+// Groups are not inherited from the channel. The alias is the public model
+// entity and the only place a group is assigned, so a provisioned alias starts
+// with no visible groups: an operator opens it, picks groups and enables it.
+func ensureAliasProfileWithTx(tx *gorm.DB, alias string, existing *ModelAliasProfile) error {
 	if existing != nil {
 		return nil
 	}
 	profile := ModelAliasProfile{
-		Alias:         alias,
-		VisibleGroups: strings.Join(unionAliasGroups(groups), ","),
-		UpdatedAt:     common.GetTimestamp(),
+		Alias:     alias,
+		Status:    AliasStatusEnabled,
+		UpdatedAt: common.GetTimestamp(),
 	}
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&profile).Error
 }
@@ -1144,13 +1181,6 @@ func ensureAliasRoutesForChannelRows(tx *gorm.DB, channelID int) ([]string, erro
 	}
 	if len(routes) == 0 {
 		return nil, nil
-	}
-	var channel Channel
-	if err := tx.Where("id = ?", channelID).Take(&channel).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
 	}
 	aliases := make([]string, 0, len(routes))
 	seen := make(map[string]struct{}, len(routes))
@@ -1190,9 +1220,8 @@ func ensureAliasRoutesForChannelRows(tx *gorm.DB, channelID int) ([]string, erro
 			layerByAlias[layer.Alias] = layer
 		}
 	}
-	groups := channel.GetGroups()
 	for _, alias := range aliases {
-		if err := ensureAliasProfileWithTx(tx, alias, groups, profileByAlias[alias]); err != nil {
+		if err := ensureAliasProfileWithTx(tx, alias, profileByAlias[alias]); err != nil {
 			return nil, err
 		}
 		if _, ok := layerByAlias[alias]; ok {
@@ -1226,7 +1255,9 @@ func ensureAliasRoutesForChannelRows(tx *gorm.DB, channelID int) ([]string, erro
 // EnsureAliasRoutesForChannel makes every model of one channel routable as a
 // public alias, then replays the abilities of the aliases it touched. Channel
 // create/edit funnels through it, so a new channel or a new model on an
-// existing channel is sellable without an administrator opening the alias tree.
+// existing channel gets an alias and a route member automatically. The alias is
+// provisioned with no visible groups, so it stays hidden until an operator
+// assigns groups and enables it.
 func EnsureAliasRoutesForChannel(tx *gorm.DB, channelID int) error {
 	aliases, err := ensureAliasRoutesForChannelRows(tx, channelID)
 	if err != nil {
@@ -1373,6 +1404,7 @@ func SaveAliasRouteMeta(input AliasRouteMetaInput) error {
 type AliasRouteCreateInput struct {
 	Alias         string   `json:"alias"`
 	VisibleGroups []string `json:"visible_groups"`
+	Status        *int     `json:"status,omitempty"`
 }
 
 // CreateAliasRoute provisions an alias from the admin UI. It replaces the
@@ -1387,13 +1419,35 @@ func CreateAliasRoute(input AliasRouteCreateInput) error {
 	if unknown := unknownVisibleGroups(groups); len(unknown) > 0 {
 		return fmt.Errorf("unknown visible groups: %s", strings.Join(unknown, ","))
 	}
+	if input.Status != nil && *input.Status != 0 &&
+		*input.Status != AliasStatusEnabled && *input.Status != AliasStatusDisabled {
+		return fmt.Errorf("invalid alias status %d", *input.Status)
+	}
 	_, err := MutateGatewayRouting(func(tx *gorm.DB) error {
+		// Re-posting an existing alias is an additive edit: an omitted status
+		// keeps the stored switch instead of silently re-enabling a disabled
+		// alias.
+		var existing ModelAliasProfile
+		found := true
+		if err := dbx.LockForUpdate(tx).Where("alias = ?", alias).Take(&existing).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			found = false
+		}
+		status := AliasStatusEnabled
+		if found && existing.Status != 0 {
+			status = existing.Status
+		}
+		if input.Status != nil && *input.Status != 0 {
+			status = *input.Status
+		}
 		profile := ModelAliasProfile{
-			Alias: alias, VisibleGroups: strings.Join(groups, ","), UpdatedAt: common.GetTimestamp(),
+			Alias: alias, VisibleGroups: strings.Join(groups, ","), Status: status, UpdatedAt: common.GetTimestamp(),
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "alias"}},
-			DoUpdates: clause.AssignmentColumns([]string{"visible_groups", "updated_at"}),
+			DoUpdates: clause.AssignmentColumns([]string{"visible_groups", "status", "updated_at"}),
 		}).Create(&profile).Error; err != nil {
 			return err
 		}

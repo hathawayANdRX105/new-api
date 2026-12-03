@@ -397,9 +397,10 @@ func filterCandidatesByGroup(candidates []routeCandidate, group, alias string) [
 }
 
 // allowedChannelsForGroupAlias returns the channel ids that may serve alias for
-// group. The abilities table is the authority: it is written from the channel's
-// own group and model lists by AddAbilities/UpdateAbilities, it is what the
-// pre-route-unit selector used for exactly this decision, and it carries the
+// group. The abilities table is the authority: rebuildAliasAbilitiesWithTx
+// writes it from the alias profile's visible_groups, the member flags, the
+// channel status and the durable per-(channel, alias) disable table. It is what
+// the pre-route-unit selector used for exactly this decision, and it carries the
 // per-model enabled flag that DisableChannelModel flips.
 func allowedChannelsForGroupAlias(group, alias string) map[int]struct{} {
 	allowed := make(map[int]struct{})

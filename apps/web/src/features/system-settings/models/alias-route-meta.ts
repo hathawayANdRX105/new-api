@@ -46,8 +46,13 @@ export const EMPTY_ALIAS_META: AliasMetaDraft = {
 
 export function toAliasMetaDraft(
   meta: AliasRouteMeta | null,
+  aliasStatus?: number,
 ): AliasMetaDraft {
-  if (!meta) return EMPTY_ALIAS_META
+  if (!meta) {
+    return aliasStatus === undefined
+      ? EMPTY_ALIAS_META
+      : { ...EMPTY_ALIAS_META, enabled: aliasStatus !== 2 }
+  }
   return {
     description: meta.description ?? '',
     icon: meta.icon ?? '',
@@ -56,7 +61,9 @@ export function toAliasMetaDraft(
     endpoints: meta.endpoints ?? '',
     nameRule: String(meta.name_rule ?? 0),
     syncOfficial: (meta.sync_official ?? 1) === 1,
-    enabled: meta.status === 1,
+    // The alias profile's status is the plaza visibility switch; the models
+    // row status is legacy and no longer decides whether the alias is listed.
+    enabled: aliasStatus === undefined ? meta.status === 1 : aliasStatus !== 2,
   }
 }
 

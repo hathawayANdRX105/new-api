@@ -309,7 +309,6 @@ export const FIELD_DESCRIPTIONS = {
   NAME: 'Friendly name to identify this channel',
   TYPE: 'Provider type (OpenAI, Anthropic, etc.)',
   KEY: 'API key from the provider',
-  GROUP: 'User groups that can access this channel. ',
   TEST_MODEL: 'Model to use when testing channel connectivity',
   AUTO_BAN: 'Automatically disable channel on repeated failures',
   STATUS_CODE_MAPPING: 'Map response status codes (JSON format)',

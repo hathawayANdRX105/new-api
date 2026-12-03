@@ -125,7 +125,6 @@ import {
   getAllModels,
   getChannel,
   getChannelKey,
-  getGroups,
   getPrefillGroups,
   refreshCodexCredential,
 } from '../../api'
@@ -628,14 +627,6 @@ function ChannelMutateDrawerContent({
     enabled: isEditing && Boolean(channelId),
   })
 
-  // Fetch available groups
-  const { isLoading: isLoadingGroups } = useQuery({
-    queryKey: ['groups'],
-    queryFn: getGroups,
-    enabled: isPresented,
-    staleTime: 10 * 60 * 1000,
-  })
-
   // Fetch all available models (cached 10 min: re-opening the drawer within the
   // window hits the React Query cache instead of re-requesting the full list).
   const { data: allModelsData, isLoading: isLoadingAllModels } = useQuery({
@@ -701,7 +692,6 @@ function ChannelMutateDrawerContent({
   const multiKeyMode = useWatch({ control: form.control, name: 'multi_key_mode' })
   const multiKeyType = useWatch({ control: form.control, name: 'multi_key_type' })
   const keyMode = useWatch({ control: form.control, name: 'key_mode' })
-  const currentGroups = useWatch({ control: form.control, name: 'group' })
   const currentType = useWatch({ control: form.control, name: 'type' })
   const currentStatus = useWatch({ control: form.control, name: 'status' })
   const currentBaseUrl = useWatch({ control: form.control, name: 'base_url' })
@@ -828,7 +818,7 @@ function ChannelMutateDrawerContent({
   const isBatchMode =
     multiKeyMode === 'batch' || multiKeyMode === 'multi_to_single'
   const isChannelDetailLoading = isEditing && isChannelLoading
-  const isAnyLoading = isChannelLoading || isLoadingGroups || isLoadingAllModels || isLoadingPrefillGroups
+  const isAnyLoading = isChannelLoading || isLoadingAllModels || isLoadingPrefillGroups
   const supportsMultiKeyAddMode =
     currentType !== 57 && !(currentType === 41 && vertexKeyType === 'api_key')
 
@@ -938,9 +928,7 @@ function ChannelMutateDrawerContent({
     (!providerRequiresBaseUrl || currentBaseUrl?.trim()) &&
     (!providerRequiresOther || currentOther?.trim())
   )
-  const modelsComplete = Boolean(
-    currentModelsArray.length > 0 && currentGroups?.length
-  )
+  const modelsComplete = Boolean(currentModelsArray.length > 0)
   const requiredCompletedCount = [
     identityComplete,
     credentialsComplete,

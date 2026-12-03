@@ -13,18 +13,13 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// MigrateAliasVisibleGroupsFromMembers makes the alias the public model entity
-// on databases that predate it. It unions every profile's visible groups with
-// the groups of the channels its members route through, provisions the all
-// layer and the members that channel_model_routes already declares, and replays
-// every alias's ability rows.
+// MigrateAliasVisibleGroupsFromMembers provisions the alias side of databases
+// that predate it: the all layer and the members that channel_model_routes
+// already declares, then replays every alias's ability rows.
 //
-// The union is the point: profiles created from the legacy ability table only
-// listed the groups that happened to survive the old intersection filter, so
-// without it a channel group added later would never become visible through the
-// alias. Additive only — it never narrows visible groups and never rewrites an
-// existing member (an operator's layer tree and flags win). The marker commits
-// with the data, so a restart cannot replay it.
+// It never derives visible groups from a channel. Groups are assigned on the
+// alias alone; a channel's group list is not a routing input. The marker
+// commits with the data, so a restart cannot replay it.
 func MigrateAliasVisibleGroupsFromMembers() error {
 	return dbx.DB.Transaction(func(tx *gorm.DB) error {
 		var marker ModelAliasRouteMigrationMarker
@@ -39,54 +34,11 @@ func MigrateAliasVisibleGroupsFromMembers() error {
 		if err := tx.Find(&profiles).Error; err != nil {
 			return err
 		}
-		var layers []ModelAliasRouteLayer
-		if err := tx.Find(&layers).Error; err != nil {
-			return err
-		}
-		aliasByLayer := make(map[int]string, len(layers))
-		for _, layer := range layers {
-			aliasByLayer[layer.Id] = layer.Alias
-		}
-		var members []ModelAliasRouteMember
-		if err := tx.Find(&members).Error; err != nil {
-			return err
-		}
-		var channels []Channel
-		if err := tx.Find(&channels).Error; err != nil {
-			return err
-		}
-		groupsByChannel := make(map[int][]string, len(channels))
-		for _, channel := range channels {
-			groupsByChannel[channel.Id] = channel.GetGroups()
-		}
-		groupsByAlias := make(map[string][]string)
-		for _, member := range members {
-			alias := aliasByLayer[member.LayerId]
-			if alias == "" {
-				continue
-			}
-			groupsByAlias[alias] = append(groupsByAlias[alias], groupsByChannel[member.ChannelId]...)
-		}
-
-		unionCount := 0
 		aliases := make([]string, 0, len(profiles))
 		profiled := make(map[string]struct{}, len(profiles))
 		for _, profile := range profiles {
 			aliases = append(aliases, profile.Alias)
 			profiled[profile.Alias] = struct{}{}
-			existing := splitAliasGroups(profile.VisibleGroups)
-			merged := unionAliasGroups(existing, groupsByAlias[profile.Alias])
-			if len(merged) == len(existing) {
-				continue
-			}
-			if err := tx.Model(&ModelAliasProfile{}).Where("alias = ?", profile.Alias).
-				Updates(map[string]any{
-					"visible_groups": strings.Join(merged, ","),
-					"updated_at":     common.GetTimestamp(),
-				}).Error; err != nil {
-				return err
-			}
-			unionCount++
 		}
 		sort.Strings(aliases)
 
@@ -121,8 +73,8 @@ func MigrateAliasVisibleGroupsFromMembers() error {
 			}
 		}
 		common.SysLog(fmt.Sprintf(
-			"alias visibility migration: %d aliases, %d visible-group union updates, %d members ensured, %d ability sets rebuilt",
-			len(aliases), unionCount, membersEnsured, len(aliases)))
+			"alias route migration: %d aliases, %d members ensured, %d ability sets rebuilt",
+			len(aliases), membersEnsured, len(aliases)))
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).
 			Create(&ModelAliasRouteMigrationMarker{Id: 3, AppliedAt: time.Now().Unix()}).Error
 	})

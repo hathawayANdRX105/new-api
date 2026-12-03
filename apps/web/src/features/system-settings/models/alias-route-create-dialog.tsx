@@ -30,6 +30,8 @@ import { vendorsQueryKeys } from '@/features/models/lib/query-keys'
 import { getGroups } from '@/features/users/api'
 
 import {
+  AliasStatusDisabled,
+  AliasStatusEnabled,
   createAliasRoute,
   saveAliasRouteMeta,
   type AliasRouteMetaInput,
@@ -95,9 +97,6 @@ export function AliasRouteCreateDialog({
   const { t } = useTranslation()
   const [form, setForm] = useState<CreateForm>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
-  // The create call cannot be repeated after it succeeds, so a retried save
-  // skips it and only rewrites the optional metadata.
-  const [createdAlias, setCreatedAlias] = useState<string | null>(null)
 
   const groupsQuery = useQuery({
     queryKey: ['alias-route-groups'],
@@ -116,7 +115,6 @@ export function AliasRouteCreateDialog({
   useEffect(() => {
     if (!open) return
     setForm(EMPTY_FORM)
-    setCreatedAlias(null)
   }, [open])
 
   const patch = (next: Partial<CreateForm>) =>
@@ -129,10 +127,14 @@ export function AliasRouteCreateDialog({
     if (!canSubmit) return
     setSaving(true)
     try {
-      if (createdAlias !== alias) {
-        await createAliasRoute({ alias, visible_groups: form.visibleGroups })
-        setCreatedAlias(alias)
-      }
+      // Create is an additive upsert (visible_groups + status only, never
+      // layers), so a retried save re-posts it. Skipping it would drop a status
+      // changed after a failed metadata write.
+      await createAliasRoute({
+        alias,
+        visible_groups: form.visibleGroups,
+        status: form.enabled ? AliasStatusEnabled : AliasStatusDisabled,
+      })
       const meta = toMetaInput(form)
       if (meta) await saveAliasRouteMeta(alias, meta)
       toast.success(t('Alias created'))

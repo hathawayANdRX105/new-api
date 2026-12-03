@@ -774,7 +774,6 @@ type ChannelTag struct {
 	NewTag         *string `json:"new_tag"`
 	ModelMapping   *string `json:"model_mapping"`
 	Models         *string `json:"models"`
-	Groups         *string `json:"groups"`
 	ParamOverride  *string `json:"param_override"`
 	HeaderOverride *string `json:"header_override"`
 }
@@ -885,7 +884,7 @@ func EditTagChannels(c contract.Context) {
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
 	}
-	err = channelpkg.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.ParamOverride, channelTag.HeaderOverride)
+	err = channelpkg.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.ParamOverride, channelTag.HeaderOverride)
 	if err != nil {
 		common.CtxApiError(c, err)
 		return
@@ -1106,7 +1105,10 @@ func UpdateChannel(c contract.Context) {
 	if channel.Models != originChannel.Models {
 		changedFields = append(changedFields, "models")
 	}
-	if channel.Group != originChannel.Group {
+	// Only audit group when the request actually carried it: the channel editor
+	// no longer sends group, so binding leaves it empty and a bare comparison
+	// would report a group change on every update.
+	if _, sent := requestData["group"]; sent && channel.Group != originChannel.Group {
 		changedFields = append(changedFields, "group")
 	}
 	if channel.Type != originChannel.Type {

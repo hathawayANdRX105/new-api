@@ -81,11 +81,10 @@ func withGroupIsolationRouteDB(t *testing.T) *gorm.DB {
 }
 
 // seedGroupIsolationChannel writes one channel and the alias side channel sync
-// would provision for it: the alias profile (created from the first channel's
-// groups and never overwritten), its catch-all layer, a route member, and the
-// ability rows derived from that profile. Channel group lists only constrain
-// selection in ALIAS_VISIBILITY_MODE=intersection; in the default "alias" mode
-// the profile's visible groups are the whole boundary.
+// would provision for it: the alias profile (created with the alias's own
+// visible groups and never overwritten), its catch-all layer, a route member,
+// and the ability rows derived from that profile. A channel's group list is not
+// part of the boundary: groups are assigned on the alias only.
 func seedGroupIsolationChannel(t *testing.T, db *gorm.DB, id int, groups []string, alias string) {
 	t.Helper()
 
@@ -151,62 +150,79 @@ func selectManyChannelIDs(t *testing.T, group, alias string, draws int) map[int]
 }
 
 // TestGroupIsolationFollowsAliasVisibility pins where the group boundary lives
-// after the alias cutover. In the default "alias" mode the alias is the public
-// model entity: every group in its visible_groups may reach every enabled
-// member, and a member's own channel group list does not narrow that. The
-// ALIAS_VISIBILITY_MODE=intersection rollback switch restores the previous
-// visible-groups ∩ channel-groups rule, which is the only mode where a
-// vip-only channel is unreachable from "default".
+// after the alias cutover. The alias is the public model entity: every group in
+// its visible_groups may reach every enabled member, and a member's own channel
+// group list never narrows that. Groups exist on the alias only.
 func TestGroupIsolationFollowsAliasVisibility(t *testing.T) {
 	const alias = "iso-model"
-	for _, mode := range []string{"alias", "intersection"} {
-		for _, memoryCache := range []bool{true, false} {
-			name := mode + "/memory-cache"
-			if !memoryCache {
-				name = mode + "/db-path"
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Setenv("ALIAS_VISIBILITY_MODE", mode)
-				db := withGroupIsolationRouteDB(t)
-				seedGroupIsolationChannel(t, db, 8101, []string{"default", "vip"}, alias)
-				seedGroupIsolationChannel(t, db, 8102, []string{"vip"}, alias)
-
-				common.MemoryCacheEnabled = memoryCache
-				InitChannelCache()
-				if !memoryCache {
-					// InitChannelCache early-returns with the cache off; the selector
-					// must then resolve layers and eligibility from the database.
-					channelSyncLock.Lock()
-					group2model2channels = nil
-					alias2routes = nil
-					aliasLayersByAlias = nil
-					aliasMembersByLayer = nil
-					channelsIDM = map[int]*Channel{}
-					var channels []*Channel
-					require.NoError(t, db.Find(&channels).Error)
-					for _, ch := range channels {
-						channelsIDM[ch.Id] = ch
-					}
-					channelSyncLock.Unlock()
-				}
-
-				defaultSeen := selectManyChannelIDs(t, "default", alias, 60)
-				vipSeen := selectManyChannelIDs(t, "vip", alias, 60)
-				assert.Contains(t, vipSeen, 8101)
-				assert.Contains(t, vipSeen, 8102)
-				if mode == "alias" {
-					assert.Contains(t, defaultSeen, 8101)
-					assert.Contains(t, defaultSeen, 8102,
-						"alias-owned visibility grants every member to every visible group")
-					return
-				}
-				assert.Contains(t, defaultSeen, 8101,
-					"the channel the group does grant must still serve")
-				assert.NotContains(t, defaultSeen, 8102,
-					"intersection mode keeps the vip-only channel out of default")
-			})
+	for _, memoryCache := range []bool{true, false} {
+		name := "memory-cache"
+		if !memoryCache {
+			name = "db-path"
 		}
+		t.Run(name, func(t *testing.T) {
+			db := withGroupIsolationRouteDB(t)
+			seedGroupIsolationChannel(t, db, 8101, []string{"default", "vip"}, alias)
+			seedGroupIsolationChannel(t, db, 8102, []string{"vip"}, alias)
+
+			common.MemoryCacheEnabled = memoryCache
+			InitChannelCache()
+			if !memoryCache {
+				// InitChannelCache early-returns with the cache off; the selector
+				// must then resolve layers and eligibility from the database.
+				channelSyncLock.Lock()
+				group2model2channels = nil
+				alias2routes = nil
+				aliasLayersByAlias = nil
+				aliasMembersByLayer = nil
+				channelsIDM = map[int]*Channel{}
+				var channels []*Channel
+				require.NoError(t, db.Find(&channels).Error)
+				for _, ch := range channels {
+					channelsIDM[ch.Id] = ch
+				}
+				channelSyncLock.Unlock()
+			}
+
+			defaultSeen := selectManyChannelIDs(t, "default", alias, 60)
+			vipSeen := selectManyChannelIDs(t, "vip", alias, 60)
+			assert.Contains(t, vipSeen, 8101)
+			assert.Contains(t, vipSeen, 8102)
+			assert.Contains(t, defaultSeen, 8101)
+			assert.Contains(t, defaultSeen, 8102,
+				"alias-owned visibility grants every member to every visible group; "+
+					"a channel group list must not narrow it")
+		})
 	}
+}
+
+// TestDisabledAliasGrantsNoAbilities pins the alias status switch: a disabled
+// alias must revoke every ability row, so no group can select it.
+func TestDisabledAliasGrantsNoAbilities(t *testing.T) {
+	const alias = "iso-model"
+	db := withGroupIsolationRouteDB(t)
+	seedGroupIsolationChannel(t, db, 8401, []string{"default"}, alias)
+
+	// Positive control: the fixture must grant the row before the switch flips,
+	// otherwise the zero-count assertion below would pass for the wrong reason.
+	var granted int64
+	require.NoError(t, db.Model(&Ability{}).Where("model = ? AND enabled = ?", alias, true).Count(&granted).Error)
+	require.NotZero(t, granted, "seed must grant an enabled ability row")
+
+	require.NoError(t, db.Model(&ModelAliasProfile{}).Where("alias = ?", alias).
+		Update("status", AliasStatusDisabled).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return rebuildAliasAbilitiesForAliasWithTx(tx, alias)
+	}))
+
+	common.MemoryCacheEnabled = true
+	InitChannelCache()
+
+	var count int64
+	require.NoError(t, db.Model(&Ability{}).Where("model = ?", alias).Count(&count).Error)
+	assert.Zero(t, count, "a disabled alias must not grant any ability row")
+	seen := selectManyChannelIDs(t, "default", alias, 20)
+	assert.NotContains(t, seen, 8401)
 }
 
 // TestGroupIsolationFailsClosedForUnknownGroup pins the fail-closed direction. A
@@ -216,7 +232,6 @@ func TestGroupIsolationFollowsAliasVisibility(t *testing.T) {
 // caller, including an empty group string.
 func TestGroupIsolationFailsClosedForUnknownGroup(t *testing.T) {
 	const alias = "iso-model"
-	t.Setenv("ALIAS_VISIBILITY_MODE", "alias")
 	db := withGroupIsolationRouteDB(t)
 	seedGroupIsolationChannel(t, db, 8201, []string{"vip"}, alias)
 
@@ -243,7 +258,6 @@ func TestGroupIsolationFailsClosedForUnknownGroup(t *testing.T) {
 // selection even though its route member row is untouched.
 func TestGroupIsolationHonoursPerModelDisable(t *testing.T) {
 	const alias = "iso-model"
-	t.Setenv("ALIAS_VISIBILITY_MODE", "alias")
 	db := withGroupIsolationRouteDB(t)
 	seedGroupIsolationChannel(t, db, 8301, []string{"default"}, alias)
 	seedGroupIsolationChannel(t, db, 8302, []string{"default"}, alias)

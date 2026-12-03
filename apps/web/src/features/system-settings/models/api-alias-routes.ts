@@ -37,9 +37,15 @@ export type AliasRouteLayer = {
   members: AliasRouteMember[]
 }
 
+/** Alias plaza visibility: the enabled value is what the plaza lists. */
+export const AliasStatusEnabled = 1
+export const AliasStatusDisabled = 2
+
 export type AliasRouteConfig = {
   alias: string
   visible_groups: string[]
+  /** Alias plaza visibility: 1 enabled, 2 disabled. Omit to keep stored value. */
+  status?: number
   layers: AliasRouteLayer[]
 }
 
@@ -94,6 +100,8 @@ export type AliasRouteLayerDetail = Omit<AliasRouteLayer, 'members'> & {
 export type AliasRouteDetail = {
   alias: string
   visible_groups: string[]
+  /** Alias plaza visibility: 1 enabled, 2 disabled. */
+  status: number
   base_pricing?: AliasRouteSummary['base_pricing']
   layers: AliasRouteLayerDetail[]
 }
@@ -115,6 +123,7 @@ export type AliasRouteMetaInput = Omit<AliasRouteMeta, 'alias'>
 export type AliasRouteCreatePayload = {
   alias: string
   visible_groups: string[]
+  status?: number
 }
 
 export type AliasRouteSyncResult = {

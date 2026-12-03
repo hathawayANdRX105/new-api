@@ -270,12 +270,16 @@ func updatePricing() {
 	// 模型广场只展示别名模型：没有 model_alias_profiles 行的模型无法经别名选择器
 	// 路由到，因此不进入 /api/pricing。别名定价来自以别名为键的比例设置，可见分组
 	// 来自档案本身——别名才是公开模型实体，分组不再从渠道能力反推。
+	// 别名 Status 就是广场可见开关：禁用别名不进入定价列表。
 	var profiles []ModelAliasProfile
 	if err := dbx.DB.Find(&profiles).Error; err != nil {
 		common.SysLog(fmt.Sprintf("load model_alias_profiles error: %v", err))
 	}
 	aliasGroups := make(map[string][]string, len(profiles))
 	for i := range profiles {
+		if !aliasStatusEnabled(profiles[i].Status) {
+			continue
+		}
 		aliasGroups[profiles[i].Alias] = splitAliasGroups(profiles[i].VisibleGroups)
 	}
 
@@ -392,29 +396,26 @@ func updatePricing() {
 	}
 
 	pricingMap = make([]Pricing, 0)
-	for model, groups := range modelGroupsMap {
+	for model := range modelGroupsMap {
 		visibleGroups, ok := aliasGroups[model]
 		// 无别名档案的模型不可路由，不能出现在模型广场。
 		if !ok {
 			continue
 		}
-		enableGroups := visibleGroups
-		if len(enableGroups) == 0 {
-			// 档案未声明分组时保留能力推导结果，避免展示一个无人可见的模型。
-			enableGroups = groups.Items()
+		// 分组成员关系只由别名决定。档案没有声明分组时该别名无人可见，
+		// 不能回退到渠道能力推导的分组——那会把渠道分组重新带回广场。
+		if len(visibleGroups) == 0 {
+			continue
 		}
 		pricing := Pricing{
 			ModelName:              model,
-			EnableGroup:            enableGroups,
+			EnableGroup:            visibleGroups,
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}
 
-		// 补充模型元数据（描述、标签、供应商、状态）
+		// 补充模型元数据（描述、标签、供应商）。广场可见性只由别名档案的 Status
+		// 决定，models 行的 status 仅作为元数据，不再二次拦截。
 		if meta, ok := metaMap[model]; ok {
-			// 若模型被禁用(status!=1)，则直接跳过，不返回给前端
-			if meta.Status != 1 {
-				continue
-			}
 			pricing.Description = meta.Description
 			pricing.Icon = meta.Icon
 			pricing.Tags = meta.Tags

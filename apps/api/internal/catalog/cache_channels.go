@@ -40,8 +40,9 @@ func InitChannelCache() {
 	dbx.DB.Find(&abilities)
 	// group2model2channels is the group eligibility authority: route units are not
 	// group-scoped, so this map is what decides which channels a group may reach for
-	// a model. It is therefore built from the ability ROWS, not from splitting
-	// channel.Group × channel.Models.
+	// a model. It is therefore built from the ability ROWS, never from a channel
+	// column: groups are assigned on the public alias, and a channel has no group
+	// dimension of its own.
 	//
 	// The difference is load-bearing in two ways. An ability row carries its own
 	// enabled flag, which DisableChannelModel flips to retire a single dead model on

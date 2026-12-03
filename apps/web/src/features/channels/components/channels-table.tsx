@@ -48,7 +48,6 @@ import {
   getChannelRequestStats,
   getChannels,
   searchChannels,
-  getGroups,
   type ChannelRequestStat,
 } from '../api'
 import { DEFAULT_PAGE_SIZE, CHANNEL_STATUS } from '../constants'
@@ -153,7 +152,6 @@ export function ChannelsTable() {
         },
       },
       { columnId: 'type', searchKey: 'type', type: 'array' },
-      { columnId: 'group', searchKey: 'group', type: 'array' },
       { columnId: 'model', searchKey: 'model', type: 'string' },
     ],
   })
@@ -181,8 +179,6 @@ export function ChannelsTable() {
     () => (columnFilters.find((f) => f.id === 'type')?.value as string[]) || [],
     [columnFilters]
   )
-  const groupFilter =
-    (columnFilters.find((f) => f.id === 'group')?.value as string[]) || []
   const {
     value: modelFilter,
     inputValue: modelFilterInput,
@@ -224,31 +220,12 @@ export function ChannelsTable() {
     })
   }
 
-  // Fetch groups for filter
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: getGroups,
-  })
-
-  const groupOptions = useMemo(
-    () =>
-      (groupsData?.data || []).map((g) => ({
-        label: g,
-        value: g,
-      })),
-    [groupsData]
-  )
-
   // Fetch channels data
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data, isLoading, isFetching } = useQuery({
     queryKey: channelsQueryKeys.list({
       keyword: globalFilter,
       model: modelFilter,
-      group:
-        groupFilter.length > 0 && !groupFilter.includes('all')
-          ? groupFilter[0]
-          : undefined,
       status:
         statusFilter.length > 0 && !statusFilter.includes('all')
           ? statusFilter[0]
@@ -268,10 +245,6 @@ export function ChannelsTable() {
         return searchChannels({
           keyword: globalFilter,
           model: modelFilter,
-          group:
-            groupFilter.length > 0 && !groupFilter.includes('all')
-              ? groupFilter[0]
-              : undefined,
           status:
             statusFilter.length > 0 && !statusFilter.includes('all')
               ? statusFilter[0]
@@ -288,10 +261,6 @@ export function ChannelsTable() {
         })
       } else {
         return getChannels({
-          group:
-            groupFilter.length > 0 && !groupFilter.includes('all')
-              ? groupFilter[0]
-              : undefined,
           status:
             statusFilter.length > 0 && !statusFilter.includes('all')
               ? statusFilter[0]
@@ -450,17 +419,6 @@ export function ChannelsTable() {
     ]
   }, [t, typeCounts, typeFilter])
 
-  // Group names are user-owned data: the all-groups entry is a translated
-  // label; each group renders verbatim (masked by the sensitive toggle).
-  const groupFilterOptions = [
-    { label: t('All Groups'), value: 'all' },
-    ...groupOptions.map((option) => ({
-      ...option,
-      label: sensitiveVisible ? option.label : '••••',
-      rawLabel: true,
-    })),
-  ]
-
   const activeFilterCount = getActiveFilterCount(globalFilter, columnFilters)
 
   const toolbar = (
@@ -474,7 +432,6 @@ export function ChannelsTable() {
       sensitiveVisible={sensitiveVisible}
       onToggleSensitive={() => setSensitiveVisible(!sensitiveVisible)}
       typeFilterOptions={typeFilterOptions}
-      groupFilterOptions={groupFilterOptions}
       viewMode={viewMode}
       onViewModeChange={setViewMode}
     />

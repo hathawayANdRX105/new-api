@@ -37,6 +37,8 @@ import { useSystemOptions } from '../hooks/use-system-options'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 import {
+  AliasStatusDisabled,
+  AliasStatusEnabled,
   deleteAliasRoute,
   getAliasRoute,
   getAliasRouteMeta,
@@ -83,6 +85,7 @@ function toConfig(detail: AliasRouteDetail): AliasRouteConfig {
   return {
     alias: detail.alias,
     visible_groups: detail.visible_groups,
+    status: detail.status,
     layers: detail.layers.map((layer) => ({
       id: layer.id,
       kind: layer.kind,
@@ -290,7 +293,7 @@ export function AliasRouteDialog({
           )
           setChannels(channelResponse.data?.items ?? [])
           setGroups(groupResponse.data ?? [])
-          setMeta(toAliasMetaDraft(metaResponse))
+          setMeta(toAliasMetaDraft(metaResponse, routeDetail.status))
           setVendors(vendorResponse.data?.items ?? [])
         },
       )
@@ -495,9 +498,20 @@ export function AliasRouteDialog({
             meta={meta}
             metaTags={metaTags}
             vendors={vendors}
-            onChange={(patch) =>
+            onChange={(patch) => {
               setMeta((previous) => ({ ...previous, ...patch }))
-            }
+              // The status switch is the alias's plaza visibility: it belongs
+              // to the alias profile, not to the models metadata row, so mirror
+              // it into the route draft that saveAliasRoute persists.
+              if (patch.enabled !== undefined) {
+                const status = patch.enabled
+                  ? AliasStatusEnabled
+                  : AliasStatusDisabled
+                setDetail((previous) =>
+                  previous ? { ...previous, status } : previous
+                )
+              }
+            }}
           />
         )}
         {tab === 'routing' && (

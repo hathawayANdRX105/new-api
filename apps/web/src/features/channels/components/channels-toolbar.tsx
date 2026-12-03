@@ -62,7 +62,6 @@ type ChannelsToolbarProps = {
   sensitiveVisible: boolean
   onToggleSensitive: () => void
   typeFilterOptions: FilterOption[]
-  groupFilterOptions: FilterOption[]
   viewMode: DataTableViewMode
   onViewModeChange: (mode: DataTableViewMode) => void
 }
@@ -82,7 +81,6 @@ export const ChannelsToolbar = memo(function ChannelsToolbar({
   sensitiveVisible,
   onToggleSensitive,
   typeFilterOptions,
-  groupFilterOptions,
   viewMode,
   onViewModeChange,
 }: ChannelsToolbarProps) {
@@ -115,12 +113,6 @@ export const ChannelsToolbar = memo(function ChannelsToolbar({
           columnId: 'type',
           title: t('Type'),
           options: typeFilterOptions,
-          singleSelect: true,
-        },
-        {
-          columnId: 'group',
-          title: t('Group'),
-          options: groupFilterOptions,
           singleSelect: true,
         },
       ]}

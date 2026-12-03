@@ -896,7 +896,6 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     key: formData.key,
     openai_organization: formData.openai_organization || null,
     models: formData.models,
-    group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
     test_model: formData.test_model || null,
     auto_ban: formData.auto_ban ?? 0,
@@ -942,7 +941,6 @@ export function transformFormDataToUpdatePayload(
     base_url: normalizeBaseUrl(formData.base_url) || null,
     openai_organization: formData.openai_organization || null,
     models: formData.models,
-    group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
     test_model: formData.test_model || null,
     auto_ban: formData.auto_ban ?? 0,
@@ -1034,11 +1032,4 @@ export function parseGroups(groups: string): string[] {
  */
 export function formatModels(models: string[]): string {
   return models.join(',')
-}
-
-/**
- * Format groups array to string
- */
-export function formatGroups(groups: string[]): string {
-  return groups.join(',')
 }

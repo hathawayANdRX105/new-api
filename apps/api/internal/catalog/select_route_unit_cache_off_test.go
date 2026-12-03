@@ -20,7 +20,6 @@ import (
 // group-isolated (non-granted) channel is never handed out.
 func TestSelectRouteUnitCacheOffResolvesChannelFromDB(t *testing.T) {
 	const alias = "cache-off-model"
-	t.Setenv("ALIAS_VISIBILITY_MODE", "alias")
 	db := withGroupIsolationRouteDB(t)
 
 	// Two members under one alias visible only to "default": alias-owned
@@ -85,7 +84,6 @@ func TestSelectRouteUnitCacheOffResolvesChannelFromDB(t *testing.T) {
 
 func TestSelectRouteUnitCacheOffEnforcesChannelRestrictions(t *testing.T) {
 	const alias = "restricted-cache-off-model"
-	t.Setenv("ALIAS_VISIBILITY_MODE", "alias")
 	tests := []struct {
 		name        string
 		channel     *Channel

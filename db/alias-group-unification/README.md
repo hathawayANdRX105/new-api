@@ -8,10 +8,11 @@
 | 领域 | 之前 | 之后 |
 |---|---|---|
 | 公共模型实体 | `models`（元数据）+ `model_alias_profiles`（路由）两套 | 别名是唯一公共实体：元数据按别名名称投影到 `models` |
-| 可见分组 | `alias.visible_groups ∩ channels.group` 求交集后写 `abilities` | `alias.visible_groups` 直接生成 `abilities`；`channels.group` 降级为渠道标签（仅管理筛选/展示） |
+| 可见分组 | `alias.visible_groups ∩ channels.group` 求交集后写 `abilities` | `alias.visible_groups` 是唯一来源，直接生成 `abilities`；`channels.group` 不再参与可见性（仅遗留列） |
 | 渠道新增模型 | 不会产生别名 → 请求 503、模型广场不可见 | 渠道保存后自动补全别名 profile + `all` 层成员 |
 | 禁用状态 | 写 `abilities.enabled`，会被别名重建覆盖 | 新增 `channel_model_disabled(channel_id, model, auto)` 持久化，重建时生效 |
-| 模型广场分组 | `abilities` 推导 | 别名 `visible_groups`（空时回退能力推导） |
+| 模型广场分组 | `abilities` 推导 | 别名 `visible_groups`；为空则别名不进广场 |
+| 别名启停 | 无独立开关 | `model_alias_profiles.status`（1 启用 / 2 禁用）；禁用别名不生成 `abilities`、不进 `/api/pricing` |
 
 新增表：`channel_model_disabled`（AutoMigrate）。
 新增迁移标记：`model_alias_route_migration_markers` id=3、4。
@@ -24,15 +25,15 @@
    **`MigrateAliasVisibility`(3)** → **`MigrateAliasDisableState`(4)** →
    `InitializeGatewayConfigRevision`。
 3. 启动日志应出现：
-   - `alias visibility migration: N aliases, X visible-group union updates, Y members ensured, Z ability sets rebuilt`
+   - `alias route migration: N aliases, X members ensured, Z ability sets rebuilt`
    - `alias disable migration: N disabled routes, X durable disable rows added, Y members disabled, Z ability sets rebuilt`
 
-两段迁移均为 **一次性 + 只增不减**（marker 幂等；union 只做并集；成员 `ON CONFLICT DO NOTHING`），
+两段迁移均为 **一次性 + 只增不减**（marker 幂等；成员 `ON CONFLICT DO NOTHING`），
 失败即拒绝启动（与其他迁移一致）。
 
 ## 3. 迁移规则
 
-- **可见组并集**：`profile.visible_groups := visible_groups ∪ ⋃ member channel.GetGroups()`，不删除管理员已选项。
+- **可见分组**：只读别名自己的 `visible_groups`，不再从 `channels.group` 求并集；迁移不修改已有分组。
 - **成员补全**：`channel_model_routes` 中存在但别名缺失的 `(channel, key, upstream)` 补到 `all` 层（`DO NOTHING`）。
 - **禁用承接**：`channel_model_routes.enabled=false` 的成员改为 `Enabled=false`，并写入 `channel_model_disabled`（auto 标记保留）。
 - **能力重建**：每个别名按 `visible_groups × enabled members × 渠道状态 × 禁用表` 重建 `abilities`。
@@ -67,7 +68,8 @@
    SELECT count(*) FROM abilities;
    ```
 3. 确认 `GroupRatio` 中存在所有要对外展示的分组。
-4. 建议维护窗口内升级（首次迁移会遍历全部别名并重建 abilities，183 个别名约 7 秒）。
+4. 建议维护窗口内升级（首次迁移会遍历全部别名并重建 abilities）。
+5. 自动补全的别名初始没有可见分组，需要在别名页为它选组并启用后才会出现在模型广场。
 
 ## 5. 部署步骤
 
@@ -97,8 +99,8 @@
 
 运行时回滚（不恢复数据库）：
 
-- 设置环境变量 `ALIAS_VISIBILITY_MODE=intersection` 并重启：能力重建恢复
-  `visible_groups ∩ channel groups` 的旧语义。新增的 `channel_model_disabled` 表与自动补全的别名/成员为**只增数据**，旧版本二进制可忽略。
+- 旧的 `ALIAS_VISIBILITY_MODE` 开关已删除；可见性只由别名 `visible_groups` 与 `status` 决定，没有环境变量回退路径。
+  新增的 `channel_model_disabled` 表与自动补全的别名/成员为**只增数据**，旧版本二进制可忽略。
 
 严格回滚（推荐，若需要完全回到升级前）：
 

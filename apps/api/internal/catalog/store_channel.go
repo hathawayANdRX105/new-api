@@ -302,17 +302,6 @@ func (channel *Channel) GetModels() []string {
 	return strings.Split(strings.Trim(channel.Models, ","), ",")
 }
 
-func (channel *Channel) GetGroups() []string {
-	if channel.Group == "" {
-		return []string{}
-	}
-	groups := strings.Split(strings.Trim(channel.Group, ","), ",")
-	for i, group := range groups {
-		groups[i] = strings.TrimSpace(group)
-	}
-	return groups
-}
-
 func (channel *Channel) GetOtherInfo() map[string]interface{} {
 	otherInfo := make(map[string]interface{})
 	if channel.OtherInfo != "" {
@@ -999,7 +988,7 @@ func DisableChannelByTag(tag string) error {
 // tag inside one MutateGatewayRouting revision. Channel row updates and derived
 // ability updates commit together with the routing revision bump. The caller
 // must refresh the channel cache only after this returns nil.
-func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, paramOverride *string, headerOverride *string) error {
+func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, paramOverride *string, headerOverride *string) error {
 	updateData := Channel{}
 	shouldReCreateAbilities := false
 	updatedTag := tag
@@ -1013,10 +1002,6 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 	if models != nil && *models != "" {
 		shouldReCreateAbilities = true
 		updateData.Models = *models
-	}
-	if group != nil && *group != "" {
-		shouldReCreateAbilities = true
-		updateData.Group = *group
 	}
 	if paramOverride != nil {
 		updateData.ParamOverride = paramOverride

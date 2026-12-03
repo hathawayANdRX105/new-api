@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCurrencyFromUSD, formatQuotaWithCurrency } from '@/lib/currency'
@@ -38,7 +37,6 @@ import {
   getChannelTypeLabel,
   getResponseTimeConfig,
   isTagAggregateRow,
-  parseGroupsList,
   parseModelsList,
   handleUpdateChannelBalance,
   type RouteHealthSummary,
@@ -51,7 +49,6 @@ import { ModelRoutingDialog } from './model-routing-dialog'
 
 const SENSITIVE_MASK = '••••'
 const VISIBLE_MODEL_COUNT = 4
-const VISIBLE_GROUP_COUNT = 3
 
 /**
  * Card view for one channel. The table's own cells stay the source of truth for
@@ -101,7 +98,6 @@ function ChannelCardComponent({
   const statusCell = renderCell('status')
   const actionsCell = renderCell('actions')
   const tagCell = channel.tag ? renderCell('tag') : null
-  const groups = parseGroupsList(channel.group ?? '')
 
   // Aggregate tag rows collapse many channels; traffic and health are per
   // channel facts, so that layout stays as it was.
@@ -119,16 +115,6 @@ function ChannelCardComponent({
               {actionsCell}
             </div>
           </div>
-          <div className='flex flex-wrap gap-1'>
-            {groups.map((group) => (
-              <GroupBadge
-                key={group}
-                group={group}
-                label={sensitiveVisible ? undefined : SENSITIVE_MASK}
-                size='sm'
-              />
-            ))}
-          </div>
         </div>
       </ChannelRowActionsLayoutContext.Provider>
     )
@@ -143,8 +129,6 @@ function ChannelCardComponent({
 
   const models = parseModelsList(channel.models)
   const hiddenModels = models.slice(VISIBLE_MODEL_COUNT)
-  const visibleGroups = groups.slice(0, VISIBLE_GROUP_COUNT)
-  const hiddenGroups = groups.slice(VISIBLE_GROUP_COUNT)
   const testTime = channel.test_time
   const responseTime = channel.response_time
   const successRate =
@@ -276,8 +260,8 @@ function ChannelCardComponent({
           {actionsCell}
         </div>
 
-        {/* Meta: id, type, informative status, groups (max 3 + overflow), tag,
-            key count — everything that identifies or scopes the channel */}
+        {/* Meta: id, type, informative status, tag, key count — everything
+            that identifies or scopes the channel */}
         <div className='text-muted-foreground mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-3 pr-12 text-[11px]'>
           <span className='shrink-0 font-mono tabular-nums'>
             #{sensitiveVisible ? channel.id : SENSITIVE_MASK}
@@ -286,22 +270,6 @@ function ChannelCardComponent({
             {t(getChannelTypeLabel(channel.type))}
           </span>
           {showStatusBadge && statusCell}
-          {visibleGroups.map((group) => (
-            <GroupBadge
-              key={group}
-              group={group}
-              label={sensitiveVisible ? undefined : SENSITIVE_MASK}
-              size='sm'
-            />
-          ))}
-          {hiddenGroups.length > 0 && (
-            <span
-              title={sensitiveVisible ? hiddenGroups.join(', ') : undefined}
-              className='shrink-0 tabular-nums'
-            >
-              +{hiddenGroups.length}
-            </span>
-          )}
           {tagCell}
           {channel.channel_info.is_multi_key &&
             channel.channel_info.multi_key_size > 0 && (

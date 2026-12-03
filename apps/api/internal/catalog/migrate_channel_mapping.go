@@ -72,6 +72,7 @@ func MigrateChannelModelMappingsToAliasRoutes() error {
 			profile := ModelAliasProfile{
 				Alias:         alias,
 				VisibleGroups: strings.Join(groups, ","),
+				Status:        AliasStatusEnabled,
 				UpdatedAt:     now,
 			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&profile).Error; err != nil {
