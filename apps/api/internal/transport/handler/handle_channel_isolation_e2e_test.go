@@ -147,6 +147,26 @@ func routeEnabledByAliasE2E(t *testing.T, db *gorm.DB, channelID int) map[string
 	return enabled
 }
 
+// grantAliasGroupsE2E replays the operator step the alias-owned model requires:
+// a saved channel no longer seeds alias visibility, so a provisioned alias
+// starts with no visible groups and grants no ability or route row. Assigning
+// groups on the alias and re-deriving the rows is what makes the model's
+// derived rows live, so the e2e fixtures must do it before asserting on them.
+func grantAliasGroupsE2E(t *testing.T, db *gorm.DB, channelID int, groups string, models ...string) {
+	t.Helper()
+
+	for _, model := range models {
+		profile := channelpkg.ModelAliasProfile{Alias: model}
+		require.NoError(t, db.Where(&channelpkg.ModelAliasProfile{Alias: model}).
+			Assign(channelpkg.ModelAliasProfile{
+				VisibleGroups: groups,
+				Status:        channelpkg.AliasStatusEnabled,
+				UpdatedAt:     common.GetTimestamp(),
+			}).FirstOrCreate(&profile).Error)
+	}
+	require.NoError(t, channelpkg.SyncChannelModelRoutesWithTx(db, channelID))
+}
+
 func TestChannelEditViaPagePreservesModelIsolation(t *testing.T) {
 	db := setupChannelEditE2E(t)
 
@@ -158,6 +178,7 @@ func TestChannelEditViaPagePreservesModelIsolation(t *testing.T) {
 		Status: common.ChannelStatusEnabled,
 	}
 	require.NoError(t, channel.Insert())
+	grantAliasGroupsE2E(t, db, 9201, "g1,g2", "dead-model", "live-model")
 
 	// The health system isolated the failing model after repeated cooldowns.
 	require.NoError(t, channelpkg.DisableChannelModel(9201, "dead-model"))
@@ -197,6 +218,7 @@ func TestChannelEditViaPagePreservesModelIsolation(t *testing.T) {
 		"models":   "dead-model,live-model,new-model",
 		"group":    "g1,g2",
 	})
+	grantAliasGroupsE2E(t, db, 9201, "g1,g2", "new-model")
 
 	abilities = abilityEnabledByModelE2E(t, db, 9201)
 	routes = routeEnabledByAliasE2E(t, db, 9201)
@@ -215,6 +237,7 @@ func TestChannelEditViaPageKeepsAbilitiesAndRoutesAgreeing(t *testing.T) {
 		Status: common.ChannelStatusEnabled,
 	}
 	require.NoError(t, channel.Insert())
+	grantAliasGroupsE2E(t, db, 9202, "default", "model-a", "model-b")
 
 	// A page save that removes a model must drop its abilities AND its route
 	// rows together; no marketplace-visible ghost may survive.

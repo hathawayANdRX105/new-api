@@ -13,6 +13,7 @@ package channel
 // recovery path that clears it.
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/internal/common"
@@ -64,7 +65,33 @@ func seedIsolationChannel(t *testing.T, id int, models string) Channel {
 		Models: models, Group: "g1,g2", Status: common.ChannelStatusEnabled,
 	}
 	require.NoError(t, channel.Insert())
+	grantIsolationGroups(t, id, "g1,g2", models)
 	return channel
+}
+
+// grantIsolationGroups replays the operator step the alias-owned model
+// requires: a channel no longer seeds alias visibility, so a provisioned alias
+// starts with no visible groups and grants no ability or route row. Assigning
+// groups on the alias and re-deriving the rows is what makes the model
+// routable, so every isolation fixture needs it before it can observe a
+// derived row.
+func grantIsolationGroups(t *testing.T, channelID int, groups string, models string) {
+	t.Helper()
+
+	for _, model := range strings.Split(models, ",") {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		profile := ModelAliasProfile{Alias: model}
+		require.NoError(t, dbx.DB.Where(&ModelAliasProfile{Alias: model}).
+			Assign(ModelAliasProfile{
+				VisibleGroups: groups,
+				Status:        AliasStatusEnabled,
+				UpdatedAt:     common.GetTimestamp(),
+			}).FirstOrCreate(&profile).Error)
+	}
+	require.NoError(t, SyncChannelModelRoutesWithTx(dbx.DB, channelID))
 }
 
 func abilityEnabledByModel(t *testing.T, channelID int) map[string]bool {
@@ -157,6 +184,7 @@ func TestChannelEditPreservesModelIsolation(t *testing.T) {
 	// model in the list must not resurrect it.
 	channel.Models = "model-a,model-b,model-c"
 	require.NoError(t, channel.Update())
+	grantIsolationGroups(t, 9102, "g1,g2", "model-c")
 
 	abilities := abilityEnabledByModel(t, 9102)
 	assert.False(t, abilities["model-a"], "channel edit must preserve model isolation")
@@ -224,6 +252,7 @@ func TestDisableChannelModelIsolatesMultipleModels(t *testing.T) {
 	// resurrect either of them.
 	channel.Models = "model-a,model-b,model-c,model-d"
 	require.NoError(t, channel.Update())
+	grantIsolationGroups(t, 9106, "g1,g2", "model-d")
 
 	abilities := abilityEnabledByModel(t, 9106)
 	assert.False(t, abilities["model-a"])
@@ -252,7 +281,9 @@ func TestTagStatusFlipDoesNotLeakAcrossChannels(t *testing.T) {
 		Status: common.ChannelStatusEnabled,
 	}
 	require.NoError(t, tagged.Insert())
+	grantIsolationGroups(t, 9107, "g1", "model-a,model-b")
 	require.NoError(t, untagged.Insert())
+	grantIsolationGroups(t, 9108, "g1", "model-a,model-b")
 	require.NoError(t, DisableChannelModel(9107, "model-a"))
 	require.NoError(t, DisableChannelModel(9108, "model-a"))
 
@@ -325,6 +356,7 @@ func TestRebuildChannelRoutingSyncsAddedAndRemovedModels(t *testing.T) {
 	require.NoError(t, dbx.DB.Model(&Channel{}).Where("id = ?", 9111).
 		Update("models", channel.Models).Error)
 	require.NoError(t, channel.RebuildChannelRouting())
+	grantIsolationGroups(t, 9111, "g1,g2", "model-c")
 
 	assert.Equal(t, map[string]bool{"model-a": true, "model-c": true},
 		abilityEnabledByModel(t, 9111))
