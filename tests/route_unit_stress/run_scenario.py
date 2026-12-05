@@ -334,9 +334,9 @@ def summarise_window_paths(
     The window stores route identities, not path labels, so labels come from
     joining on the identity quadruple carried by the audit attempts.
 
-    Probe isolation is the asymmetry S11 checks: probes go through
-    SelectedRouteForProbe (recordShare=false), so they never call RecordAttempt
-    AND never take a window slot. A selected identity that matches no audited
+    Probe isolation is the asymmetry S11 checks: channel probes build their
+    route without a stats handle, so they never call RecordAttempt AND never
+    take a window slot. A selected identity that matches no audited
     attempt therefore indicates a probe (or other unaudited traffic) leaking
     into the window.
 

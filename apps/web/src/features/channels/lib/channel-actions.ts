@@ -212,8 +212,7 @@ export async function handleTestChannel(
   onTestComplete?: (
     success: boolean,
     responseTime?: number,
-    error?: string,
-    errorCode?: string
+    error?: string
   ) => void
 ): Promise<void> {
   const payload =
@@ -255,7 +254,7 @@ export async function handleTestChannel(
             : errorMsg,
         })
       }
-      onTestComplete?.(false, responseTime, errorMsg, response.error_code)
+      onTestComplete?.(false, responseTime, errorMsg)
     }
   } catch (_error: unknown) {
     const err = _error as { response?: { data?: { message?: string } } }

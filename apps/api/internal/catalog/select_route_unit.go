@@ -107,7 +107,7 @@ func getCachedContextRoutes(alias string) []ModelAliasContextRoute {
 
 // buildGroupAliasRoutesFromDB publishes a compatibility index from the new
 // alias-owned members. The layered selector uses the layer/member caches
-// directly; affinity/probe helpers can still inspect every candidate by alias.
+// directly; affinity helpers can still inspect every candidate by alias.
 // Caller MUST hold channelSyncLock (write).
 func buildGroupAliasRoutesFromDB() {
 	alias2routes = make(map[string][]routeCandidate)
@@ -980,11 +980,80 @@ func SelectedRouteFromChannel(channel *Channel, alias string, group string) (*Se
 	return selectedRouteFromChannel(channel, alias, group)
 }
 
-// SelectedRouteForProbe is the same construction for administrative probes
-// (channel test, key probe). Probes use the identical attribution: outcomes
-// move the route unit's EWMA handle, and nothing else.
-func SelectedRouteForProbe(channel *Channel, alias string, group string) (*SelectedRoute, error) {
-	return selectedRouteFromChannel(channel, alias, group)
+// SelectedRouteForChannelProbe builds the route a channel test dials. The test
+// must reach the upstream model the channel actually serves, so the model is
+// resolved through the alias route member for this (channel, key) when one
+// exists: legacy installs keep mapping sources in channel.Models, and the
+// upstream model sync preserves them as virtual aliases. Billing and
+// attribution stay out of the probe — no route pricing is read and no stats
+// handle is created, because a test neither charges nor reports traffic.
+func SelectedRouteForChannelProbe(channel *Channel, model string, group string) (*SelectedRoute, error) {
+	if channel == nil {
+		return nil, errors.New("channel is nil")
+	}
+	key, keyIndex, err := channel.GetNextEnabledKey(model)
+	if err != nil {
+		return nil, err
+	}
+	match := lookupChannelRouteMember(channel.Id, keyIndex, model)
+	return &SelectedRoute{
+		Group:         group,
+		Channel:       channel,
+		ChannelId:     channel.Id,
+		KeyIndex:      keyIndex,
+		Key:           key,
+		UpstreamModel: match.upstreamModel,
+	}, nil
+}
+
+// channelRouteMember is the alias route member a (channel, key, alias) triple
+// resolves to. A zero match means no explicit member exists and the name is
+// served as-is.
+type channelRouteMember struct {
+	upstreamModel string
+	routeId       int
+	layerId       int
+	memberId      int
+	pricingId     int
+}
+
+// lookupChannelRouteMember resolves the route member for one alias on one
+// channel key. Relay bypass paths need the mapped upstream plus attribution
+// identity; channel probes need only the mapped upstream.
+func lookupChannelRouteMember(channelID, keyIndex int, alias string) channelRouteMember {
+	match := channelRouteMember{upstreamModel: alias}
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		defer channelSyncLock.RUnlock()
+		for _, rc := range alias2routes[alias] {
+			if rc.channelId == channelID && rc.keyIndex == keyIndex {
+				match.upstreamModel = rc.upstreamModel
+				match.routeId, match.layerId, match.memberId, match.pricingId = rc.routeId, rc.layerId, rc.memberId, rc.pricingId
+				return match
+			}
+		}
+		return match
+	}
+
+	var layers []ModelAliasRouteLayer
+	if err := dbx.DB.Where("alias = ? AND enabled = ?", alias, true).Find(&layers).Error; err != nil || len(layers) == 0 {
+		return match
+	}
+	layerIDs := make([]int, 0, len(layers))
+	for _, layer := range layers {
+		layerIDs = append(layerIDs, layer.Id)
+	}
+	var members []ModelAliasRouteMember
+	if err := dbx.DB.Where("layer_id IN ? AND channel_id = ? AND key_index = ? AND enabled = ?", layerIDs, channelID, keyIndex, true).Find(&members).Error; err != nil || len(members) == 0 {
+		return match
+	}
+	member := members[0]
+	match.upstreamModel = member.UpstreamModel
+	match.routeId, match.layerId, match.memberId = member.Id, member.LayerId, member.Id
+	if member.PricingId != nil {
+		match.pricingId = *member.PricingId
+	}
+	return match
 }
 
 func selectedRouteFromChannel(channel *Channel, alias string, group string) (*SelectedRoute, error) {
@@ -1001,43 +1070,11 @@ func selectedRouteFromChannel(channel *Channel, alias string, group string) (*Se
 	// this lookup the request would either go unattributed or, worse, be charged
 	// against a key derived from the alias instead of the route's own upstream
 	// model, which is a different route unit entirely.
-	upstreamModel := alias
-	routeId := 0
-	layerId := 0
-	memberId := 0
-	pricingId := 0
-	if common.MemoryCacheEnabled {
-		channelSyncLock.RLock()
-		for _, rc := range alias2routes[alias] {
-			if rc.channelId == channel.Id && rc.keyIndex == keyIndex {
-				upstreamModel, routeId = rc.upstreamModel, rc.routeId
-				layerId, memberId, pricingId = rc.layerId, rc.memberId, rc.pricingId
-				break
-			}
-		}
-		channelSyncLock.RUnlock()
-	} else {
-		var layers []ModelAliasRouteLayer
-		if err := dbx.DB.Where("alias = ? AND enabled = ?", alias, true).Find(&layers).Error; err == nil {
-			layerIDs := make([]int, 0, len(layers))
-			for _, layer := range layers {
-				layerIDs = append(layerIDs, layer.Id)
-			}
-			var members []ModelAliasRouteMember
-			if len(layerIDs) > 0 {
-				if err := dbx.DB.Where("layer_id IN ? AND channel_id = ? AND key_index = ? AND enabled = ?", layerIDs, channel.Id, keyIndex, true).Find(&members).Error; err == nil && len(members) > 0 {
-					member := members[0]
-					upstreamModel, routeId, layerId, memberId = member.UpstreamModel, member.Id, member.LayerId, member.Id
-					if member.PricingId != nil {
-						pricingId = *member.PricingId
-					}
-				}
-			}
-		}
-	}
+	match := lookupChannelRouteMember(channel.Id, keyIndex, alias)
+	upstreamModel := match.upstreamModel
 
 	var statsHandle *routestats.RouteHandle
-	if routeId != 0 {
+	if match.routeId != 0 {
 		statsHandle = routestats.GetOrCreateHandle(routestats.RouteKey{PublicModelAlias: alias,
 			ChannelID:     channel.Id,
 			KeyIndex:      keyIndex,
@@ -1046,10 +1083,10 @@ func selectedRouteFromChannel(channel *Channel, alias string, group string) (*Se
 	}
 
 	return &SelectedRoute{
-		RouteId:       routeId,
-		LayerId:       layerId,
-		MemberId:      memberId,
-		PricingId:     pricingId,
+		RouteId:       match.routeId,
+		LayerId:       match.layerId,
+		MemberId:      match.memberId,
+		PricingId:     match.pricingId,
 		Group:         group,
 		Alias:         alias,
 		Channel:       channel,

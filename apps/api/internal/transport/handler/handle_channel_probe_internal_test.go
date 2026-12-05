@@ -2,22 +2,23 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	channelpkg "github.com/QuantumNous/new-api/internal/catalog"
+	"github.com/QuantumNous/new-api/internal/common/dbx"
 	"github.com/QuantumNous/new-api/internal/egress"
 	"github.com/QuantumNous/new-api/internal/ops"
 	"github.com/QuantumNous/new-api/internal/transport/fiberadapter"
 	"github.com/QuantumNous/new-api/internal/transport/testutil"
 	"github.com/QuantumNous/new-api/internal/usage"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
-	"github.com/QuantumNous/new-api/internal/billing/price_expression"
 	"github.com/QuantumNous/new-api/internal/common"
 	"github.com/QuantumNous/new-api/internal/constant"
-	relaycommon "github.com/QuantumNous/new-api/internal/relay/common"
-	"github.com/QuantumNous/new-api/internal/types"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -211,67 +212,59 @@ func TestDeleteChannelBatchReportsAndAuditsActualDeletedCount(t *testing.T) {
 	assert.Equal(t, float64(1), auditData.Operation.Params["count"])
 }
 
-func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
-	info := &relaycommon.RelayInfo{
-		TieredBillingSnapshot: &price_expression.BillingSnapshot{
-			BillingMode:   "tiered_expr",
-			ExprString:    `param("stream") == true ? tier("stream", p * 3) : tier("base", p * 2)`,
-			ExprHash:      price_expression.ExprHashString(`param("stream") == true ? tier("stream", p * 3) : tier("base", p * 2)`),
-			GroupRatio:    1,
-			EstimatedTier: "stream",
-			QuotaPerUnit:  common.QuotaPerUnit,
-			ExprVersion:   1,
-		},
-		BillingRequestInput: &price_expression.RequestInput{
-			Body: []byte(`{"stream":true}`),
-		},
+// TestChannelTestDoesNotRequireModelPrice pins the ownership split: a channel
+// test is a connectivity check of the channel's upstream inventory, so it must
+// not resolve alias pricing or fail when that price is unset. It also proves
+// the inventory model reaches upstream unchanged.
+func TestChannelTestDoesNotRequireModelPrice(t *testing.T) {
+	setupAuthVideoContractTestDB(t)
+
+	previousLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = false
+	t.Cleanup(func() { common.LogConsumeEnabled = previousLogConsume })
+
+	user := createTestUser(t, "price-free-channel-test", "password123")
+	channel := createTestChannel(t, constant.ChannelTypeOpenAI)
+	channel.Models = "inventory-model"
+	channel.Group = "default"
+	channel.TestModel = common.GetPointer("inventory-model")
+
+	type observedRequest struct {
+		path  string
+		model string
+		auth  string
 	}
+	var observedMu sync.Mutex
+	var observed observedRequest
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Model string `json:"model"`
+		}
+		_ = common.Unmarshal(body, &payload)
+		observedMu.Lock()
+		observed = observedRequest{path: r.URL.Path, model: payload.Model, auth: r.Header.Get("Authorization")}
+		observedMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"inventory-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer upstream.Close()
 
-	quota, result := settleTestQuota(info, types.PriceData{
-		ModelRatio:      1,
-		CompletionRatio: 2,
-	}, &dto.Usage{
-		PromptTokens: 1000,
-	})
+	baseURL := upstream.URL
+	channel.BaseURL = &baseURL
+	require.NoError(t, dbx.DB.Save(channel).Error)
 
-	require.Equal(t, 1500, quota)
-	require.NotNil(t, result)
-	require.Equal(t, "stream", result.MatchedTier)
-}
+	result := testChannel(context.Background(), channel, user.Id, "inventory-model", "", false, nil)
 
-func TestBuildTestLogOtherInjectsTieredInfo(t *testing.T) {
-	ctx, _ := fiberadapter.NewSyntheticContext(nil)
-
-	info := &relaycommon.RelayInfo{
-		TieredBillingSnapshot: &price_expression.BillingSnapshot{
-			BillingMode: "tiered_expr",
-			ExprString:  `tier("base", p * 2)`,
-		},
-		ChannelMeta: &relaycommon.ChannelMeta{},
-	}
-	priceData := types.PriceData{
-		GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1},
-	}
-	usage := &dto.Usage{
-		PromptTokensDetails: dto.InputTokenDetails{
-			CachedTokens: 12,
-		},
-	}
-
-	requestRules := []price_expression.RequestRuleTrace{{
-		Cond:       `param("service_tier") == "fast"`,
-		Multiplier: 2,
-		Matched:    true,
-	}}
-	other := buildTestLogOther(ctx, info, priceData, usage, &price_expression.TieredResult{
-		MatchedTier:  "base",
-		RequestRules: requestRules,
-	})
-
-	require.Equal(t, "tiered_expr", other["billing_mode"])
-	require.Equal(t, "base", other["matched_tier"])
-	require.Equal(t, requestRules, other["request_rules"])
-	require.NotEmpty(t, other["expr_b64"])
+	require.NoError(t, result.localErr)
+	require.Nil(t, result.newAPIError)
+	observedMu.Lock()
+	got := observed
+	observedMu.Unlock()
+	assert.Equal(t, "/v1/chat/completions", got.path)
+	assert.Equal(t, "inventory-model", got.model,
+		"the channel test must dial the inventory model, not an alias's mapped upstream")
+	assert.Equal(t, "Bearer test-key", got.auth)
 }
 
 func TestResolveChannelTestUserIDUsesRequestUser(t *testing.T) {

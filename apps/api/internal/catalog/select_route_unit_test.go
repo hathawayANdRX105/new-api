@@ -658,12 +658,13 @@ func TestSelectedRouteFromChannelAttributesRealRoute(t *testing.T) {
 
 // TestSelectedRouteBypassPathsSkipShareWindow pins the post-retirement
 // contract: the bypass paths (channel affinity, specific channel, locked
-// replay, administrative probes) attribute outcomes to the route unit's EWMA
-// handle — a probe's latency and failures are real signal about the route —
-// but they no longer feed the share window. The share-deficit correction was
-// retired with the old scorer, so no selection path records opportunities;
-// the window stays empty unless something explicitly RecordSelections into
-// it (the routestats package's own tests and the admin audit do).
+// replay) attribute outcomes to the route unit's EWMA handle, but they no
+// longer feed the share window. A channel probe is deliberately not one of
+// them: it dials upstream inventory, not an alias route. The share-deficit
+// correction was retired with the old scorer, so no selection path records
+// opportunities; the window stays empty unless something explicitly
+// RecordSelections into it (the routestats package's own tests and the admin
+// audit do).
 func TestSelectedRouteBypassPathsSkipShareWindow(t *testing.T) {
 	const group, alias = "probe-group", "probe-alias"
 
@@ -679,18 +680,64 @@ func TestSelectedRouteBypassPathsSkipShareWindow(t *testing.T) {
 	targets := map[routestats.RouteID]float64{id: 1.0}
 	cfg := routestats.GetRouteStatsSetting()
 
-	probe, err := SelectedRouteForProbe(ch, alias, group)
-	require.NoError(t, err)
-	require.NotNil(t, probe.StatsHandle, "a probe still produces EWMA signal for the route")
-	assert.Zero(t, routestats.Corrections(pool, targets, cfg)[id].Opportunities,
-		"a probe must not appear in the share window")
-
 	served, err := SelectedRouteFromChannel(ch, alias, group)
 	require.NoError(t, err)
-	require.NotNil(t, served.StatsHandle)
+	require.NotNil(t, served.StatsHandle, "a bypass path still produces EWMA signal for the route")
 	assert.Zero(t, routestats.Corrections(pool, targets, cfg)[id].Opportunities,
 		"the retired correction bookkeeping is not fed by any selection path")
 	assert.Zero(t, routestats.Corrections(pool, targets, cfg)[id].Selections)
+}
+
+// TestSelectedRouteForChannelProbeMapsWithoutBilling pins the ownership
+// boundary of a channel test: it dials the upstream model the alias route maps
+// this channel to (legacy installs keep mapping sources in the channel's model
+// list), but it never resolves route pricing and never creates an attribution
+// handle — the test neither bills nor reports traffic.
+func TestSelectedRouteForChannelProbeMapsWithoutBilling(t *testing.T) {
+	const group, alias = "probe-group", "gpt-inventory"
+
+	withRouteStats(t, nil)
+	ch := testRouteChannel(7005, false, []string{"sk-1"}, nil)
+	cleanup := withRouteUnitFixture(t, []*Channel{ch}, group, alias, []ChannelModelRoute{
+		testRoute(3, 7005, 0, alias, "gpt-inventory-2026", 100),
+	})
+	defer cleanup()
+
+	// Give the route member a pricing contract so a probe that fell back to
+	// selectedRouteFromChannel would return it and fail the zero assertion.
+	pricingID := 42
+	channelSyncLock.Lock()
+	for i := range alias2routes[alias] {
+		if alias2routes[alias][i].channelId == 7005 {
+			alias2routes[alias][i].pricingId = pricingID
+		}
+	}
+	for _, layer := range aliasLayersByAlias[alias] {
+		members := aliasMembersByLayer[layer.Id]
+		for i := range members {
+			if members[i].ChannelId == 7005 {
+				members[i].PricingId = &pricingID
+			}
+		}
+		aliasMembersByLayer[layer.Id] = members
+	}
+	channelSyncLock.Unlock()
+
+	probe, err := SelectedRouteForChannelProbe(ch, alias, group)
+	require.NoError(t, err)
+	require.NotNil(t, probe)
+	assert.Equal(t, "gpt-inventory-2026", probe.UpstreamModel,
+		"the test must dial the model the alias route maps this channel to")
+	assert.Zero(t, probe.PricingId, "a channel test never resolves route pricing")
+	assert.Zero(t, probe.RouteId)
+	assert.Nil(t, probe.StatsHandle)
+	assert.Equal(t, "sk-1", probe.Key)
+
+	raw, err := SelectedRouteForChannelProbe(ch, "plain-inventory", group)
+	require.NoError(t, err)
+	require.NotNil(t, raw)
+	assert.Equal(t, "plain-inventory", raw.UpstreamModel,
+		"an inventory name with no route member is dialed as-is")
 }
 
 // TestSelectedRouteFromChannelBuildsFullRouteForLockedReplay covers the locked-channel

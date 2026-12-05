@@ -67,12 +67,6 @@ type ChannelTestMode = (typeof channelTestModes)[number]
 const createRoutingReliabilitySchema = (
   t: (key: string, options?: Record<string, unknown>) => string
 ) => {
-  const numericString = z.string().refine((value) => {
-    const trimmed = value.trim()
-    if (!trimmed) return true
-    return !Number.isNaN(Number(trimmed)) && Number(trimmed) >= 0
-  }, t('Enter a non-negative number or leave empty'))
-
   const dispatchMs = z.coerce
     .number()
     .int()
@@ -134,7 +128,6 @@ const createRoutingReliabilitySchema = (
       EmergencyThreshold: availabilityThreshold,
       WarningThreshold: availabilityThreshold,
       KeyProbeEnabled: z.boolean(),
-      ChannelDisableThreshold: numericString,
       AutomaticDisableChannelEnabled: z.boolean(),
       AutomaticEnableChannelEnabled: z.boolean(),
       AutomaticDisableKeywords: z.string(),
@@ -240,7 +233,6 @@ type RoutingReliabilityFormValues = RouteIsolationValues & {
   LocalFailureThreshold: number
   UpstreamFailureThreshold: number
   KeyProbeEnabled: boolean
-  ChannelDisableThreshold: string
   AutomaticDisableChannelEnabled: boolean
   AutomaticEnableChannelEnabled: boolean
   AutomaticDisableKeywords: string
@@ -261,7 +253,6 @@ type RoutingReliabilityFormInput = Record<
   LocalFailureThreshold: unknown
   UpstreamFailureThreshold: unknown
   KeyProbeEnabled: boolean
-  ChannelDisableThreshold: string
   AutomaticDisableChannelEnabled: boolean
   AutomaticEnableChannelEnabled: boolean
   AutomaticDisableKeywords: string
@@ -280,7 +271,6 @@ export type RoutingReliabilitySectionProps = {
     LocalFailureThreshold: number
     UpstreamFailureThreshold: number
     KeyProbeEnabled: boolean
-    ChannelDisableThreshold: string
     AutomaticDisableChannelEnabled: boolean
     AutomaticEnableChannelEnabled: boolean
     AutomaticDisableKeywords: string
@@ -301,7 +291,6 @@ type NormalizedRoutingReliabilityValues = RouteIsolationValues & {
   LocalFailureThreshold: number
   UpstreamFailureThreshold: number
   KeyProbeEnabled: boolean
-  ChannelDisableThreshold: string
   AutomaticDisableChannelEnabled: boolean
   AutomaticEnableChannelEnabled: boolean
   AutomaticDisableKeywords: string
@@ -340,7 +329,6 @@ const buildFormDefaults = (
   LocalFailureThreshold: defaults.LocalFailureThreshold ?? 1,
   UpstreamFailureThreshold: defaults.UpstreamFailureThreshold ?? 1,
   KeyProbeEnabled: defaults.KeyProbeEnabled ?? true,
-  ChannelDisableThreshold: defaults.ChannelDisableThreshold ?? '',
   AutomaticDisableChannelEnabled: defaults.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: defaults.AutomaticEnableChannelEnabled,
   AutomaticDisableKeywords: normalizeLineEndings(
@@ -367,7 +355,6 @@ const normalizeDefaults = (
   LocalFailureThreshold: defaults.LocalFailureThreshold ?? 1,
   UpstreamFailureThreshold: defaults.UpstreamFailureThreshold ?? 1,
   KeyProbeEnabled: defaults.KeyProbeEnabled ?? true,
-  ChannelDisableThreshold: (defaults.ChannelDisableThreshold ?? '').trim(),
   AutomaticDisableChannelEnabled: defaults.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: defaults.AutomaticEnableChannelEnabled,
   AutomaticDisableKeywords: normalizeLineEndings(
@@ -410,7 +397,6 @@ const normalizeFormValues = (
   RetryTimes: values.RetryTimes,
   LocalFailureThreshold: values.LocalFailureThreshold,
   UpstreamFailureThreshold: values.UpstreamFailureThreshold,
-  ChannelDisableThreshold: values.ChannelDisableThreshold.trim(),
   AutomaticDisableChannelEnabled: values.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: values.AutomaticEnableChannelEnabled,
   AutomaticDisableKeywords: normalizeLineEndings(
@@ -1155,7 +1141,9 @@ export function RoutingReliabilitySection({
                     <SettingsSwitchContent>
                       <FormLabel>{t('Disable on failure')}</FormLabel>
                       <FormDescription>
-                        {t('Automatically disable channels when tests fail')}
+                        {t(
+                          'Automatically disable channels when live requests fail'
+                        )}
                       </FormDescription>
                     </SettingsSwitchContent>
                     <FormControl>
@@ -1165,31 +1153,6 @@ export function RoutingReliabilitySection({
                       />
                     </FormControl>
                   </SettingsSwitchItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='ChannelDisableThreshold'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Disable threshold (seconds)')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        min={0}
-                        step={1}
-                        value={field.value}
-                        onChange={(event) => field.onChange(event.target.value)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Automatically disable channels exceeding this response time'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
                 )}
               />
 

@@ -71,7 +71,6 @@ const MODELS_SECTIONS = [
       <RoutingContent
         defaultValues={{
           RetryTimes: settings.RetryTimes,
-          ChannelDisableThreshold: settings.ChannelDisableThreshold,
           GatewayDispatchCooldownBaseMs:
             settings.GatewayDispatchCooldownBaseMs,
           GatewayDispatchCooldownMaxMs:

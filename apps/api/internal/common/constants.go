@@ -171,7 +171,6 @@ var (
 	// admins must select at least one type.
 	InviteRewardRedemptionCodeNames = ""
 )
-var ChannelDisableThreshold = 5.0
 var AutomaticDisableChannelEnabled = false
 var AutomaticEnableChannelEnabled = false
 var QuotaRemindThreshold = 1000

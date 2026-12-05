@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/internal/billing"
 	channelpkg "github.com/QuantumNous/new-api/internal/catalog"
 	"github.com/QuantumNous/new-api/internal/common"
 	"github.com/QuantumNous/new-api/internal/common/dbx"
@@ -16,14 +15,12 @@ import (
 	"github.com/QuantumNous/new-api/internal/transport/fiberadapter"
 	usagedomain "github.com/QuantumNous/new-api/internal/usage"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/internal/billing/price_expression"
 	ratio_setting "github.com/QuantumNous/new-api/internal/catalog/configure_ratio"
 	"github.com/QuantumNous/new-api/internal/constant"
 	"github.com/QuantumNous/new-api/internal/ops"
@@ -32,7 +29,6 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/internal/relay/constant"
 	"github.com/QuantumNous/new-api/internal/relay/helper"
 	"github.com/QuantumNous/new-api/internal/transport/middleware"
-	hosttypes "github.com/QuantumNous/new-api/internal/types"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
@@ -191,7 +187,7 @@ func testChannel(ctx context.Context, channel *channelpkg.Channel, testUserID in
 	group, _ := identity.GetUserGroup(testUserID, false)
 	c.Set("group", group)
 
-	route, routeErr := channelpkg.SelectedRouteForProbe(channel, testModel, group)
+	route, routeErr := channelpkg.SelectedRouteForChannelProbe(channel, testModel, group)
 	if routeErr != nil {
 		return testResult{context: c, localErr: routeErr}
 	}
@@ -288,15 +284,6 @@ func testChannel(ctx context.Context, channel *channelpkg.Channel, testUserID in
 	info.IsChannelTest = true
 	info.InitChannelMeta(c)
 
-	err = attachTestBillingRequestInput(info, request)
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed),
-		}
-	}
-
 	err = helper.ModelMappedHelper(c, info, request)
 	if err != nil {
 		return testResult{
@@ -332,15 +319,6 @@ func testChannel(ctx context.Context, channel *channelpkg.Channel, testUserID in
 	//logInfo := info
 	//logInfo.ApiKey = ""
 	common.SysLog(fmt.Sprintf("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
-
-	priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
-		}
-	}
 
 	adaptor.Init(info)
 
@@ -535,18 +513,18 @@ func testChannel(ctx context.Context, channel *channelpkg.Channel, testUserID in
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
-	quota, tieredResult := settleTestQuota(info, priceData, usage)
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
-	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
+	// Billing is alias-owned, and a channel test is a connectivity check:
+	// never resolve a price for the inventory model, and never log a charge.
+	other := usagedomain.GenerateTextOtherInfo(c, info, 0, 0, 0, 0, 0, 0, 0)
 	usagedomain.RecordConsumeLog(c, testUserID, usagedomain.RecordConsumeLogParams{
 		ChannelId:        channel.Id,
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        info.OriginModelName,
 		TokenName:        "模型测试",
-		Quota:            quota,
 		Content:          "模型测试",
 		UseTimeSeconds:   int(consumedTime),
 		IsStream:         info.IsStream,
@@ -563,50 +541,6 @@ func testChannel(ctx context.Context, channel *channelpkg.Channel, testUserID in
 		newAPIError:  nil,
 		responseBody: respBody,
 	}
-}
-
-func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Request) error {
-	if info == nil {
-		return nil
-	}
-
-	input, err := helper.BuildBillingExprRequestInputFromRequest(request, info.RequestHeaders)
-	if err != nil {
-		return err
-	}
-	info.BillingRequestInput = &input
-	return nil
-}
-
-func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage) (int, *price_expression.TieredResult) {
-	if usage != nil && info != nil && info.TieredBillingSnapshot != nil {
-		isClaudeUsageSemantic := usage.UsageSemantic == "anthropic" || info.GetFinalRequestRelayFormat() == types.RelayFormatClaude
-		usedVars := price_expression.UsedVars(info.TieredBillingSnapshot.ExprString)
-		if ok, quota, result := billing.TryTieredSettle(info, billing.BuildTieredTokenParams(usage, isClaudeUsageSemantic, usedVars)); ok {
-			return quota, result
-		}
-	}
-
-	quota := 0
-	if !priceData.UsePrice {
-		quota = usage.PromptTokens + int(math.Round(float64(usage.CompletionTokens)*priceData.CompletionRatio))
-		quota = int(math.Round(float64(quota) * priceData.ModelRatio))
-		if priceData.ModelRatio != 0 && quota <= 0 {
-			quota = 1
-		}
-		return quota, nil
-	}
-
-	return int(priceData.ModelPrice * common.QuotaPerUnit), nil
-}
-
-func buildTestLogOther(c contract.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage, tieredResult *price_expression.TieredResult) map[string]interface{} {
-	other := usagedomain.GenerateTextOtherInfo(c, info, priceData.ModelRatio, priceData.GroupRatioInfo.GroupRatio, priceData.CompletionRatio,
-		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
-	if tieredResult != nil {
-		usagedomain.InjectTieredBillingInfo(other, info, tieredResult)
-	}
-	return other
 }
 
 func coerceTestUsage(usageAny any, isStream bool, estimatePromptTokens int) (*dto.Usage, error) {
@@ -995,7 +929,6 @@ type channelTestSummary struct {
 	Tested    int `json:"tested"`
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
-	Disabled  int `json:"disabled"`
 	Enabled   int `json:"enabled"`
 }
 
@@ -1003,12 +936,14 @@ type channelTestSummary struct {
 // cancellation so a system-task runner that loses its lease stops promptly. When
 // report is non-nil it is called after each channel with (processed, total) so
 // the system task can surface progress.
-func performChannelTests(ctx context.Context, channels []*channelpkg.Channel, testUserID int, allowDisable bool, report func(processed, total int)) channelTestSummary {
+//
+// A test result never disables a channel. One test dials one upstream model, so
+// its failure is route-level evidence owned by the alias's route health; a
+// channel serves many aliases, and channel status is the shared credential
+// decision. A successful test may still revive an auto-disabled channel, which
+// is the recovery half of the same setting.
+func performChannelTests(ctx context.Context, channels []*channelpkg.Channel, testUserID int, report func(processed, total int)) channelTestSummary {
 	summary := channelTestSummary{}
-	var disableThreshold = int64(common.ChannelDisableThreshold * 1000)
-	if disableThreshold == 0 {
-		disableThreshold = 10000000 // a impossible value
-	}
 
 	total := len(channels)
 	for index, channel := range channels {
@@ -1032,32 +967,11 @@ func performChannelTests(ctx context.Context, channels []*channelpkg.Channel, te
 
 		summary.Tested++
 
-		shouldBanChannel := false
 		newAPIError := result.newAPIError
-		// request error disables the channel
-		if newAPIError != nil {
-			shouldBanChannel = channelpkg.ShouldDisableChannel(result.newAPIError)
-		}
-
-		// 当错误检查通过，才检查响应时间
-		if common.AutomaticDisableChannelEnabled && !shouldBanChannel {
-			if milliseconds > disableThreshold {
-				err := fmt.Errorf("响应时间 %.2fs 超过阈值 %.2fs", float64(milliseconds)/1000.0, float64(disableThreshold)/1000.0)
-				newAPIError = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
-				shouldBanChannel = true
-			}
-		}
-
 		if newAPIError == nil {
 			summary.Succeeded++
 		} else {
 			summary.Failed++
-		}
-
-		// disable channel
-		if allowDisable && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
-			processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetCtxKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
-			summary.Disabled++
 		}
 
 		// enable channel
@@ -1106,8 +1020,7 @@ func runChannelTestTask(ctx context.Context, mode string, notify bool, report fu
 		mode = ops.GetMonitorSetting().ChannelTestMode
 	}
 	selected := selectChannelsForAutomaticTest(channels, mode)
-	allowDisable := mode != ops.ChannelTestModePassiveRecovery
-	summary := performChannelTests(ctx, selected, testUserID, allowDisable, report)
+	summary := performChannelTests(ctx, selected, testUserID, report)
 	if notify && (ctx == nil || ctx.Err() == nil) {
 		ops.NotifyRootUser(dto.NotifyTypeChannelTest, "通道测试完成", "所有通道测试已完成")
 	}

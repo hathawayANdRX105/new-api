@@ -7,7 +7,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/common"
 	relaycommon "github.com/QuantumNous/new-api/internal/relay/common"
 	"github.com/QuantumNous/new-api/internal/transport/contract"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 func ResolveIncomingBillingExprRequestInput(c contract.Context, info *relaycommon.RelayInfo) (price_expression.RequestInput, error) {
@@ -27,22 +26,6 @@ func ResolveIncomingBillingExprRequestInput(c contract.Context, info *relaycommo
 	}
 
 	bodyBytes, err := readIncomingBillingExprBody(c)
-	if err != nil {
-		return price_expression.RequestInput{}, err
-	}
-	input.Body = bodyBytes
-	return input, nil
-}
-
-func BuildBillingExprRequestInputFromRequest(request dto.Request, headers map[string]string) (price_expression.RequestInput, error) {
-	input := price_expression.RequestInput{
-		Headers: cloneStringMap(headers),
-	}
-	if request == nil {
-		return input, nil
-	}
-
-	bodyBytes, err := common.Marshal(request)
 	if err != nil {
 		return price_expression.RequestInput{}, err
 	}
