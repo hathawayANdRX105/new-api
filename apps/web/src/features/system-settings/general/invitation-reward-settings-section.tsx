@@ -16,8 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import { useEffect, useState, type ChangeEvent } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import type { Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -58,7 +57,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useSaveChangedOptions } from '../utils/save-changed-options'
 
 const createInvitationRewardSchema = () =>
   z.object({
@@ -97,7 +96,7 @@ export function InvitationRewardSettingsSection(
   props: InvitationRewardSettingsSectionProps
 ) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const saveChangedOptions = useSaveChangedOptions()
   const complianceConfirmed = props.complianceConfirmed ?? true
   const [redemptionNames, setRedemptionNames] = useState<RedemptionNameGroup[]>([])
 
@@ -130,14 +129,8 @@ export function InvitationRewardSettingsSection(
         InvitationRewardFormValues
       >,
       defaultValues: props.defaultValues,
-      onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
-          await updateOption.mutateAsync({
-            key,
-            value: value as string | number | boolean,
-          })
-        }
-      },
+      onSubmit: async (_data, changedFields) =>
+        saveChangedOptions(changedFields),
     })
 
   // Base UI renders SelectValue from `items`, so translated labels appear in
@@ -176,7 +169,7 @@ export function InvitationRewardSettingsSection(
         <SettingsForm onSubmit={handleSubmit}>
           <SettingsPageFormActions
             onSave={handleSubmit}
-            isSaving={updateOption.isPending || isSubmitting}
+            isSaving={isSubmitting}
             isSaveDisabled={!complianceConfirmed}
           />
           <FormDirtyIndicator isDirty={isDirty} />

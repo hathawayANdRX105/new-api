@@ -24,6 +24,18 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// walletAnnouncement 返回钱包页公告横幅配置。开关关闭或正文为空时返回空
+// 结构，前端据此不渲染横幅。标题留空时前端回退到默认文案。
+func walletAnnouncement() map[string]interface{} {
+	setting := GetGeneralSetting()
+	content := strings.TrimSpace(setting.WalletAnnouncementContent)
+	return map[string]interface{}{
+		"enabled": setting.WalletAnnouncementEnabled && content != "",
+		"title":   strings.TrimSpace(setting.WalletAnnouncementTitle),
+		"content": content,
+	}
+}
+
 func GetTopUpInfo(c contract.Context) {
 	complianceConfirmed := IsPaymentComplianceConfirmed()
 
@@ -155,6 +167,7 @@ func GetTopUpInfo(c contract.Context) {
 		"amount_options":          GetPaymentSetting().AmountOptions,
 		"discount":                GetPaymentSetting().AmountDiscount,
 		"topup_link":              common.TopUpLink,
+		"wallet_announcement":     walletAnnouncement(),
 	}
 	common.CtxApiSuccess(c, data)
 }

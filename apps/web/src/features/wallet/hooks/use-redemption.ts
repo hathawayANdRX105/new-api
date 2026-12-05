@@ -29,8 +29,11 @@ import { redeemTopupCode } from '../api'
 // Redemption Hook
 // ============================================================================
 
-export function useRedemption() {
+export function useRedemption(
+  onPaymentSuccess?: () => void | Promise<void>
+) {
   const [redeeming, setRedeeming] = useState(false)
+  const [redemptionCode, setRedemptionCode] = useState('')
 
   const redeemCode = useCallback(async (code: string): Promise<boolean> => {
     if (!code || code.trim() === '') {
@@ -55,7 +58,7 @@ export function useRedemption() {
 
       toast.error(response.message || i18next.t('Redemption failed'))
       return false
-    } catch (_error) {
+    } catch {
       toast.error(i18next.t('Redemption failed'))
       return false
     } finally {
@@ -63,8 +66,21 @@ export function useRedemption() {
     }
   }, [])
 
+  const submitCode = useCallback(async () => {
+    if (!redemptionCode) return
+
+    const success = await redeemCode(redemptionCode)
+    if (success) {
+      setRedemptionCode('')
+      await onPaymentSuccess?.()
+    }
+  }, [redemptionCode, redeemCode, onPaymentSuccess])
+
   return {
     redeeming,
     redeemCode,
+    redemptionCode,
+    setRedemptionCode,
+    submitCode,
   }
 }

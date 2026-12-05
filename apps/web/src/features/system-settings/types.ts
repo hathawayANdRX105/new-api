@@ -334,6 +334,9 @@ export type BillingSettings = {
   'invite_reward.redemption_code_names': string
   TopUpLink: string
   'general_setting.docs_link': string
+  'general_setting.wallet_announcement_enabled': boolean
+  'general_setting.wallet_announcement_title': string
+  'general_setting.wallet_announcement_content': string
   'quota_setting.enable_free_model_pre_consume': boolean
   'quota_setting.empty_response_multiplier': number
   QuotaPerUnit: number

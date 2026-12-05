@@ -29,6 +29,7 @@ import { RatioSettingsCard } from '../models/ratio-settings-card'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import type { BillingSectionId } from './section-registry'
+import { WalletAnnouncementSection } from './wallet-announcement-section'
 
 const getModelDefaults = (settings: BillingSettings) => ({
   ModelPrice: settings.ModelPrice,
@@ -190,6 +191,24 @@ const BILLING_SECTIONS = [
             settings['payment_setting.compliance_terms_version'] ?? '',
           confirmedAt: settings['payment_setting.compliance_confirmed_at'] ?? 0,
           confirmedBy: settings['payment_setting.compliance_confirmed_by'] ?? 0,
+        }}
+      />
+    ),
+  },
+  {
+    id: 'wallet-announcement',
+    titleKey: 'Wallet Announcement',
+    build: (settings: BillingSettings) => (
+      <WalletAnnouncementSection
+        defaultValues={{
+          general_setting: {
+            wallet_announcement_enabled:
+              settings['general_setting.wallet_announcement_enabled'] ?? false,
+            wallet_announcement_title:
+              settings['general_setting.wallet_announcement_title'] ?? '',
+            wallet_announcement_content:
+              settings['general_setting.wallet_announcement_content'] ?? '',
+          },
         }}
       />
     ),

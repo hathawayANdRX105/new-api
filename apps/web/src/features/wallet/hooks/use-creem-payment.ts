@@ -21,12 +21,20 @@ import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { requestCreemPayment, isApiSuccess } from '../api'
+import type { CreemProduct } from '../types'
 
 /**
- * Hook for handling Creem payment processing
+ * Hook for handling Creem payment processing: the product picker dialog state
+ * plus the checkout request itself.
  */
-export function useCreemPayment() {
+export function useCreemPayment(
+  onPaymentSuccess?: () => void | Promise<void>
+) {
   const [processing, setProcessing] = useState(false)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [selectedProduct, setSelectedProduct] = useState<CreemProduct | null>(
+    null
+  )
 
   const processCreemPayment = useCallback(async (productId: string) => {
     setProcessing(true)
@@ -44,7 +52,7 @@ export function useCreemPayment() {
 
       toast.error(response.message || i18next.t('Payment request failed'))
       return false
-    } catch (_error) {
+    } catch {
       toast.error(i18next.t('Payment request failed'))
       return false
     } finally {
@@ -52,5 +60,29 @@ export function useCreemPayment() {
     }
   }, [])
 
-  return { processing, processCreemPayment }
+  const selectProduct = useCallback((product: CreemProduct) => {
+    setSelectedProduct(product)
+    setDialogOpen(true)
+  }, [])
+
+  const confirmPayment = useCallback(async () => {
+    if (!selectedProduct) return
+
+    const success = await processCreemPayment(selectedProduct.productId)
+    if (success) {
+      setDialogOpen(false)
+      setSelectedProduct(null)
+      await onPaymentSuccess?.()
+    }
+  }, [selectedProduct, processCreemPayment, onPaymentSuccess])
+
+  return {
+    processing,
+    processCreemPayment,
+    dialogOpen,
+    setDialogOpen,
+    selectedProduct,
+    selectProduct,
+    confirmPayment,
+  }
 }

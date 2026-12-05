@@ -169,6 +169,20 @@ export interface TopupInfo {
   payment_compliance_confirmed?: boolean
   /** Current compliance terms version */
   payment_compliance_terms_version?: string
+  /** Wallet page announcement banner; omitted when the server sends none */
+  wallet_announcement?: WalletAnnouncement
+}
+
+/**
+ * Announcement banner shown above the wallet top-up card
+ */
+export interface WalletAnnouncement {
+  /** Whether the banner should be rendered */
+  enabled: boolean
+  /** Banner heading; empty means the client falls back to a default label */
+  title: string
+  /** Banner body text */
+  content: string
 }
 
 /**

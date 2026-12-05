@@ -43,7 +43,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useSaveChangedOptions } from '../utils/save-changed-options'
 
 const _systemInfoSchema = z.object({
   SystemName: z.string().min(1),
@@ -71,7 +71,7 @@ function normalizeValue(value: unknown): string {
 
 export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const saveChangedOptions = useSaveChangedOptions()
 
   const normalizedDefaults: SystemInfoFormValues = {
     SystemName: normalizeValue(defaultValues.SystemName),
@@ -109,18 +109,15 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
         SystemInfoFormValues
       >,
       defaultValues: normalizedDefaults,
-      onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
-          let v = normalizeValue(value)
-          if (key === 'ServerAddress') {
-            v = v.replace(/\/+$/, '')
-          }
-          await updateOption.mutateAsync({
-            key,
-            value: v,
-          })
-        }
-      },
+      onSubmit: async (_data, changedFields) =>
+        saveChangedOptions(changedFields, (key, value) => {
+          const normalized = normalizeValue(value)
+          // The stored server address must not keep a trailing slash: the
+          // value is used as a prefix when building callback URLs.
+          return key === 'ServerAddress'
+            ? normalized.replace(/\/+$/, '')
+            : normalized
+        }),
     })
 
   return (
@@ -136,7 +133,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
             <SettingsPageFormActions
               onSave={handleSubmit}
               onReset={handleReset}
-              isSaving={isSubmitting || updateOption.isPending}
+              isSaving={isSubmitting}
               isResetDisabled={!isDirty}
             />
             <FormDirtyIndicator isDirty={isDirty} />

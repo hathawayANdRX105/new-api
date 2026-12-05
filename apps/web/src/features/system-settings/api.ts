@@ -45,7 +45,13 @@ export async function getSystemOptions() {
 }
 
 export async function updateSystemOption(request: UpdateOptionRequest) {
-  const res = await api.put<UpdateOptionResponse>('/api/option/', request)
+  const res = await api.put<UpdateOptionResponse>(
+    '/api/option/',
+    request,
+    // The caller reports the outcome itself: a settings form saves several
+    // keys at once and must show one message for the batch, not one per key.
+    { skipBusinessError: true } as Record<string, unknown>
+  )
   return res.data
 }
 

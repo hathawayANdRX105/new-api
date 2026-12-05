@@ -27,7 +27,14 @@ import {
 import { toast } from 'sonner'
 
 type SettingsFormOptions<T extends FieldValues> = UseFormProps<T> & {
-  onSubmit: (data: T, changedFields: Record<string, unknown>) => Promise<void>
+  /**
+   * Persists the changed fields. Return `false` to signal that the write was
+   * rejected, in which case the form stays dirty and keeps the admin's input.
+   */
+  onSubmit: (
+    data: T,
+    changedFields: Record<string, unknown>
+  ) => Promise<boolean | void>
   compareValues?: (a: unknown, b: unknown) => boolean
 }
 
@@ -175,10 +182,8 @@ function expandDotPaths<T extends FieldValues>(
  *   resolver: zodResolver(schema),
  *   defaultValues,
  *   onSubmit: async (data, changed) => {
- *     for (const [key, value] of Object.entries(changed)) {
- *       await updateOption.mutateAsync({ key, value })
- *     }
- *   }
+ *     return saveChangedOptions(changed)
+ *   },
  * })
  * ```
  */
@@ -261,7 +266,12 @@ export function useSettingsForm<T extends FieldValues>({
       {}
     )
 
-    await onSubmit(data, changedFields)
+    // A rejected write must leave the form dirty: resetting here would mark
+    // unsaved values as saved and drop the admin's input.
+    const saved = await onSubmit(data, changedFields)
+    if (saved === false) {
+      return
+    }
 
     const flattenedValues = flattenValues(data)
     baselineRef.current = flattenedValues

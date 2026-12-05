@@ -865,6 +865,10 @@ type GeneralSetting struct {
 	AmountName string `json:"amount_name"`
 	// 支付金额单位：usd($) / cny(¥) / custom(自定义名称)。空历史值按 usd 处理。
 	AmountUnit string `json:"amount_unit"`
+	// 钱包页公告横幅：显示开关、标题与正文。开关打开但正文为空时前端不渲染横幅。
+	WalletAnnouncementEnabled bool   `json:"wallet_announcement_enabled"`
+	WalletAnnouncementTitle   string `json:"wallet_announcement_title"`
+	WalletAnnouncementContent string `json:"wallet_announcement_content"`
 }
 
 // 默认配置

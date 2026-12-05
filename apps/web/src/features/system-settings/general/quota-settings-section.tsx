@@ -48,7 +48,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useSaveChangedOptions } from '../utils/save-changed-options'
 
 const createQuotaSchema = () =>
   z.object({
@@ -92,7 +92,7 @@ export function QuotaSettingsSection({
   complianceConfirmed = true,
 }: QuotaSettingsSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const saveChangedOptions = useSaveChangedOptions()
   const handleNumberChange =
     (onChange: (value: QuotaInputValue) => void) =>
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -108,14 +108,8 @@ export function QuotaSettingsSection({
         QuotaFormValues
       >,
       defaultValues,
-      onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
-          await updateOption.mutateAsync({
-            key,
-            value: value as string | number | boolean,
-          })
-        }
-      },
+      onSubmit: async (_data, changedFields) =>
+        saveChangedOptions(changedFields),
     })
 
   return (
@@ -136,7 +130,7 @@ export function QuotaSettingsSection({
         <SettingsForm onSubmit={handleSubmit}>
           <SettingsPageFormActions
             onSave={handleSubmit}
-            isSaving={updateOption.isPending || isSubmitting}
+            isSaving={isSubmitting}
           />
           <FormDirtyIndicator isDirty={isDirty} />
           <SettingsFormGrid>
@@ -212,7 +206,7 @@ export function QuotaSettingsSection({
                       <Switch
                         checked={field.value}
                         onCheckedChange={field.onChange}
-                        disabled={updateOption.isPending}
+                        disabled={isSubmitting}
                       />
                     </FormControl>
                   </SettingsSwitchItem>
