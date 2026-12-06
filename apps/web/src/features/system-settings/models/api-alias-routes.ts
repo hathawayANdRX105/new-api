@@ -126,11 +126,6 @@ export type AliasRouteCreatePayload = {
   status?: number
 }
 
-export type AliasRouteSyncResult = {
-  aliases: number
-  members: number
-}
-
 export async function listAliasRoutes(): Promise<AliasRouteSummary[]> {
   const res = await api.get('/api/channel/alias_routes/')
   const items: AliasRouteSummary[] = res.data.data ?? []
@@ -192,10 +187,4 @@ export async function saveAliasRouteMeta(
     `/api/channel/alias_routes/${encodeURIComponent(alias)}/meta`,
     meta,
   )
-}
-
-export async function syncAliasRoutes(): Promise<AliasRouteSyncResult> {
-  const res = await api.post('/api/channel/alias_routes/sync')
-  const result: AliasRouteSyncResult = res.data.data
-  return result ?? { aliases: 0, members: 0 }
 }

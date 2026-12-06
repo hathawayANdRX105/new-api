@@ -128,14 +128,3 @@ func DeleteAliasRoute(c contract.Context) {
 	}
 	common.ApiSuccess(c, common.H{"success": true})
 }
-
-// SyncAliasRoutes reprovisions every channel's alias side and replays every
-// alias ability set; it returns the aliases replayed and member rows seen.
-func SyncAliasRoutes(c contract.Context) {
-	aliases, members, err := catalogpkg.SyncAliasRoutesFromChannels()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, common.H{"aliases": aliases, "members": members})
-}

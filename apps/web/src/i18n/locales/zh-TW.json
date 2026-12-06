@@ -6477,8 +6477,6 @@
     "First Recharge Only counts the first wallet top-up after invite registration; subscription purchases are excluded.": "僅首次儲值指受邀者註冊後的首次錢包儲值，不包含訂閱購買。",
     "Select groups": "選擇分組",
     "New alias": "新增別名",
-    "Synced {{aliases}} aliases and {{members}} members": "已同步 {{aliases}} 個別名與 {{members}} 個成員",
-    "Sync from channels": "從渠道同步",
     "Basic info": "基本資訊",
     "Alias created": "別名已建立",
     "Visible groups": "可見分組",

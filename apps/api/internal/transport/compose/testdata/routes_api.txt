@@ -191,7 +191,6 @@ POST /api/channel/:id/codex/usage/reset
 POST /api/channel/:id/key
 POST /api/channel/:id/status
 POST /api/channel/alias_routes/
-POST /api/channel/alias_routes/sync
 POST /api/channel/batch
 POST /api/channel/batch/tag
 POST /api/channel/copy/:id

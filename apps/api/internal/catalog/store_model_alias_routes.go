@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	ratio_setting "github.com/QuantumNous/new-api/internal/catalog/configure_ratio"
 	"github.com/QuantumNous/new-api/internal/common"
@@ -98,15 +97,6 @@ type ModelAliasRoutePricing struct {
 }
 
 func (ModelAliasRoutePricing) TableName() string { return "model_alias_route_pricing" }
-
-type ModelAliasRouteMigrationMarker struct {
-	Id        int   `json:"id" gorm:"primaryKey;autoIncrement:false"`
-	AppliedAt int64 `json:"applied_at" gorm:"bigint"`
-}
-
-func (ModelAliasRouteMigrationMarker) TableName() string {
-	return "model_alias_route_migration_markers"
-}
 
 type AliasRouteLayerInput struct {
 	Id         int                     `json:"id,omitempty"`
@@ -549,7 +539,57 @@ func rebuildAliasAbilitiesForAliasWithTx(tx *gorm.DB, alias string) error {
 			return err
 		}
 	}
-	return rebuildAliasAbilitiesWithTx(tx, alias, splitAliasGroups(profile.VisibleGroups), members, aliasStatusEnabled(profile.Status))
+	if err := rebuildAliasAbilitiesWithTx(tx, alias, splitAliasGroups(profile.VisibleGroups), members, aliasStatusEnabled(profile.Status)); err != nil {
+		return err
+	}
+	return autoDisableAliasWithoutActiveMemberWithTx(tx, alias, profile.Status, members)
+}
+
+// autoDisableAliasWithoutActiveMemberWithTx hides an alias that no longer has
+// a scheduled model to serve. An alias whose every member is disabled, or that
+// has no member at all, sells nothing, and leaving its profile enabled would
+// keep advertising a model that cannot route. The profile is hidden, never
+// deleted: routing and billing stay keyed on the alias, and re-enabling is a
+// deliberate act in the alias editor.
+//
+// A retired channel is deliberately NOT a trigger. Its members still name the
+// scheduled models, and a channel status flip is maintenance, not a decision
+// about the alias: treating it as one would blank the plaza for every model on
+// the channel and leave them invisible after it came back, because a disabled
+// profile makes the ability rebuild drop the rows instead of re-deriving them.
+// The selector already refuses a stopped channel, so the model is unroutable
+// while it is down and returns with no operator step when it is back.
+//
+// The reverse transition is deliberately absent for the same reason: an
+// operator who disables an alias is never overruled by a channel coming back.
+// Re-enabling requires opening the alias and saving it.
+func autoDisableAliasWithoutActiveMemberWithTx(tx *gorm.DB, alias string, profileStatus int, members []ModelAliasRouteMember) error {
+	if !aliasStatusEnabled(profileStatus) {
+		return nil
+	}
+	if aliasHasActiveMember(members) {
+		return nil
+	}
+	if err := tx.Model(&ModelAliasProfile{}).Where("alias = ?", alias).
+		Update("status", AliasStatusDisabled).Error; err != nil {
+		return err
+	}
+	common.SysLog(fmt.Sprintf("alias auto-disabled: no active member for alias %s", alias))
+	return nil
+}
+
+// aliasHasActiveMember reports whether alias still has a scheduled model: at
+// least one enabled member regardless of the channel's status. Members are the
+// alias's full scheduled-model list, so a channel that dropped the model has
+// already removed its member and counts as absent here, while a merely stopped
+// channel keeps its member and keeps its alias listed until it returns.
+func aliasHasActiveMember(members []ModelAliasRouteMember) bool {
+	for _, member := range members {
+		if member.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 // SaveAliasRouteConfig replaces one alias route tree and its visibility in a
@@ -985,171 +1025,6 @@ func deleteAliasRouteMembersOutsideKeyRangeWithTx(tx *gorm.DB, channelID, keySiz
 	return tx.Where("id IN ?", memberIDs).Delete(&ModelAliasRouteMember{}).Error
 }
 
-// MigrateLegacyAliasRoutes backfills the new alias-owned route tree exactly
-// once. The marker commits in the same transaction as the copied rows, so a
-// restart can never resurrect members an administrator deleted later.
-func MigrateLegacyAliasRoutes() error {
-	return dbx.DB.Transaction(func(tx *gorm.DB) error {
-		var marker ModelAliasRouteMigrationMarker
-		err := tx.Where("id = ?", 1).Take(&marker).Error
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		var policies []ModelAliasDispatchPolicy
-		if err := tx.Find(&policies).Error; err != nil {
-			return err
-		}
-		policyByAlias := make(map[string]ModelAliasDispatchPolicy, len(policies))
-		for _, policy := range policies {
-			policyByAlias[policy.Alias] = policy
-		}
-		var abilities []Ability
-		if err := tx.Find(&abilities).Error; err != nil {
-			return err
-		}
-		groupsByAlias := make(map[string]map[string]struct{})
-		for _, ability := range abilities {
-			if groupsByAlias[ability.Model] == nil {
-				groupsByAlias[ability.Model] = make(map[string]struct{})
-			}
-			groupsByAlias[ability.Model][ability.Group] = struct{}{}
-		}
-		var legacyRoutes []ChannelModelRoute
-		if err := tx.Find(&legacyRoutes).Error; err != nil {
-			return err
-		}
-		var contextRoutes []ModelAliasContextRoute
-		if err := tx.Find(&contextRoutes).Error; err != nil {
-			return err
-		}
-		aliases := make(map[string]struct{})
-		for _, route := range legacyRoutes {
-			aliases[route.PublicModelAlias] = struct{}{}
-		}
-		for _, route := range contextRoutes {
-			aliases[route.Alias] = struct{}{}
-		}
-		for alias := range aliases {
-			alias = strings.TrimSpace(alias)
-			if alias == "" {
-				continue
-			}
-			groups := make([]string, 0, len(groupsByAlias[alias]))
-			for group := range groupsByAlias[alias] {
-				groups = append(groups, group)
-			}
-			sort.Strings(groups)
-			profile := ModelAliasProfile{Alias: alias, VisibleGroups: strings.Join(groups, ","), Status: AliasStatusEnabled, UpdatedAt: common.GetTimestamp()}
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&profile).Error; err != nil {
-				return err
-			}
-			if policy, ok := policyByAlias[alias]; ok && policy.Mode == "context_range" {
-				type layerKey struct{ min, max int64 }
-				layerKeys := make(map[layerKey]int)
-				seenByLayer := make(map[int]map[string]struct{})
-				hasAll := false
-				for _, route := range contextRoutes {
-					if route.Alias != alias {
-						continue
-					}
-					key := layerKey{int64(route.ContextMin), int64(route.ContextMax)}
-					layerID, ok := layerKeys[key]
-					if !ok {
-						// The startup channel seed may have provisioned the catch-all
-						// layer already; reuse it instead of adding a second one.
-						var layer ModelAliasRouteLayer
-						if route.ContextMin == 0 && route.ContextMax == 0 {
-							hasAll = true
-							layer, err = ensureAliasAllLayerWithTx(tx, alias)
-							if err != nil {
-								return err
-							}
-						} else {
-							min := int64(route.ContextMin)
-							layer = ModelAliasRouteLayer{
-								Alias: alias, Kind: "range", Enabled: true,
-								ContextMin: &min, SortOrder: route.SortOrder,
-							}
-							if route.ContextMax > 0 {
-								max := int64(route.ContextMax)
-								layer.ContextMax = &max
-							}
-							if err := tx.Create(&layer).Error; err != nil {
-								return err
-							}
-						}
-						layerID, layerKeys[key] = layer.Id, layer.Id
-					}
-					memberKey := fmt.Sprintf("%d|%d|%s", route.ChannelId, route.KeyIndex, route.UpstreamModel)
-					if seenByLayer[layerID] == nil {
-						seenByLayer[layerID] = make(map[string]struct{})
-					}
-					if _, duplicate := seenByLayer[layerID][memberKey]; duplicate {
-						continue
-					}
-					seenByLayer[layerID][memberKey] = struct{}{}
-					weight := route.StaticWeight
-					member := ModelAliasRouteMember{LayerId: layerID, ChannelId: route.ChannelId, KeyIndex: route.KeyIndex, UpstreamModel: route.UpstreamModel, Weight: &weight, Enabled: route.Enabled, SortOrder: route.SortOrder}
-					if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&member).Error; err != nil {
-						return err
-					}
-				}
-				if !hasAll {
-					if _, err := ensureAliasAllLayerWithTx(tx, alias); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			layer, err := ensureAliasAllLayerWithTx(tx, alias)
-			if err != nil {
-				return err
-			}
-			seenMembers := make(map[string]struct{})
-			for _, route := range legacyRoutes {
-				if route.PublicModelAlias != alias {
-					continue
-				}
-				memberKey := fmt.Sprintf("%d|%d|%s", route.ChannelId, route.KeyIndex, route.UpstreamModel)
-				if _, duplicate := seenMembers[memberKey]; duplicate {
-					continue
-				}
-				seenMembers[memberKey] = struct{}{}
-				weight := route.StaticWeight
-				member := ModelAliasRouteMember{LayerId: layer.Id, ChannelId: route.ChannelId, KeyIndex: route.KeyIndex, UpstreamModel: route.UpstreamModel, Weight: &weight, Enabled: route.Enabled, SortOrder: route.Id}
-				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&member).Error; err != nil {
-					return err
-				}
-			}
-		}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).
-			Create(&ModelAliasRouteMigrationMarker{Id: 1, AppliedAt: time.Now().Unix()}).Error
-	})
-}
-
-// ensureAliasProfileWithTx creates the profile of alias when it does not exist
-// yet. An existing profile is left untouched: channel sync must never resurrect
-// a visible group or a status an administrator changed. existing is the
-// prefetched profile, or nil.
-//
-// Groups are not inherited from the channel. The alias is the public model
-// entity and the only place a group is assigned, so a provisioned alias starts
-// with no visible groups: an operator opens it, picks groups and enables it.
-func ensureAliasProfileWithTx(tx *gorm.DB, alias string, existing *ModelAliasProfile) error {
-	if existing != nil {
-		return nil
-	}
-	profile := ModelAliasProfile{
-		Alias:     alias,
-		Status:    AliasStatusEnabled,
-		UpdatedAt: common.GetTimestamp(),
-	}
-	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&profile).Error
-}
-
 // ensureAliasAllLayerWithTx returns the alias's catch-all layer, creating it
 // when the alias has none.
 func ensureAliasAllLayerWithTx(tx *gorm.DB, alias string) (ModelAliasRouteLayer, error) {
@@ -1160,155 +1035,6 @@ func ensureAliasAllLayerWithTx(tx *gorm.DB, alias string) (ModelAliasRouteLayer,
 		err = tx.Create(&layer).Error
 	}
 	return layer, err
-}
-
-// ensureAliasRoutesForChannelRows provisions the alias side of one channel's
-// route rows: every channel_model_routes row of the channel gets a profile, the
-// alias's all layer and a route member. Existing rows are extended, never
-// overwritten — an administrator's layer tree, member flags and pricing survive
-// a channel edit. It returns the aliases it touched so the caller decides when
-// to replay their abilities.
-func ensureAliasRoutesForChannelRows(tx *gorm.DB, channelID int) ([]string, error) {
-	if tx == nil {
-		return nil, gorm.ErrInvalidTransaction
-	}
-	if !tx.Migrator().HasTable(&ModelAliasRouteMember{}) || !tx.Migrator().HasTable(&ChannelModelRoute{}) {
-		return nil, nil
-	}
-	var routes []ChannelModelRoute
-	if err := tx.Where("channel_id = ?", channelID).Find(&routes).Error; err != nil {
-		return nil, err
-	}
-	if len(routes) == 0 {
-		return nil, nil
-	}
-	aliases := make([]string, 0, len(routes))
-	seen := make(map[string]struct{}, len(routes))
-	for _, route := range routes {
-		alias := strings.TrimSpace(route.PublicModelAlias)
-		if alias == "" {
-			continue
-		}
-		if _, ok := seen[alias]; ok {
-			continue
-		}
-		seen[alias] = struct{}{}
-		aliases = append(aliases, alias)
-	}
-	if len(aliases) == 0 {
-		return nil, nil
-	}
-
-	// One select per table for the whole channel instead of two selects per
-	// route row: the common channel save touches dozens of aliases.
-	var profiles []ModelAliasProfile
-	if err := tx.Where("alias IN ?", aliases).Find(&profiles).Error; err != nil {
-		return nil, err
-	}
-	profileByAlias := make(map[string]*ModelAliasProfile, len(profiles))
-	for i := range profiles {
-		profileByAlias[profiles[i].Alias] = &profiles[i]
-	}
-	var layers []ModelAliasRouteLayer
-	if err := tx.Where("alias IN ? AND kind = ?", aliases, "all").
-		Order("sort_order ASC, id ASC").Find(&layers).Error; err != nil {
-		return nil, err
-	}
-	layerByAlias := make(map[string]ModelAliasRouteLayer, len(aliases))
-	for _, layer := range layers {
-		if _, ok := layerByAlias[layer.Alias]; !ok {
-			layerByAlias[layer.Alias] = layer
-		}
-	}
-	for _, alias := range aliases {
-		if err := ensureAliasProfileWithTx(tx, alias, profileByAlias[alias]); err != nil {
-			return nil, err
-		}
-		if _, ok := layerByAlias[alias]; ok {
-			continue
-		}
-		layer := ModelAliasRouteLayer{Alias: alias, Kind: "all", Enabled: true}
-		if err := tx.Create(&layer).Error; err != nil {
-			return nil, err
-		}
-		layerByAlias[alias] = layer
-	}
-	defaultPriority := int64(100)
-	defaultWeight := 100
-	for _, route := range routes {
-		alias := strings.TrimSpace(route.PublicModelAlias)
-		if alias == "" {
-			continue
-		}
-		member := ModelAliasRouteMember{
-			LayerId: layerByAlias[alias].Id, ChannelId: route.ChannelId, KeyIndex: route.KeyIndex,
-			UpstreamModel: route.UpstreamModel, Priority: &defaultPriority, Weight: &defaultWeight,
-			Enabled: route.Enabled, SortOrder: route.Id,
-		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&member).Error; err != nil {
-			return nil, err
-		}
-	}
-	return aliases, nil
-}
-
-// EnsureAliasRoutesForChannel makes every model of one channel routable as a
-// public alias, then replays the abilities of the aliases it touched. Channel
-// create/edit funnels through it, so a new channel or a new model on an
-// existing channel gets an alias and a route member automatically. The alias is
-// provisioned with no visible groups, so it stays hidden until an operator
-// assigns groups and enables it.
-func EnsureAliasRoutesForChannel(tx *gorm.DB, channelID int) error {
-	aliases, err := ensureAliasRoutesForChannelRows(tx, channelID)
-	if err != nil {
-		return err
-	}
-	for _, alias := range aliases {
-		if err := rebuildAliasAbilitiesForAliasWithTx(tx, alias); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// SyncAliasRoutesFromChannels reprovisions the alias side of every channel and
-// replays every alias's ability rows. It is the repair entry point for
-// databases that predate auto-provisioning: channels, aliases and their derived
-// abilities end up consistent without an administrator opening each alias. It
-// returns the number of aliases replayed and the total member row count.
-func SyncAliasRoutesFromChannels() (int, int, error) {
-	aliases := 0
-	members := int64(0)
-	_, err := MutateGatewayRouting(func(tx *gorm.DB) error {
-		var channelIDs []int
-		if err := tx.Model(&Channel{}).Pluck("id", &channelIDs).Error; err != nil {
-			return err
-		}
-		for _, channelID := range channelIDs {
-			if _, err := ensureAliasRoutesForChannelRows(tx, channelID); err != nil {
-				return err
-			}
-		}
-		var profileAliases []string
-		if err := tx.Model(&ModelAliasProfile{}).Order("alias ASC").Pluck("alias", &profileAliases).Error; err != nil {
-			return err
-		}
-		for _, alias := range profileAliases {
-			if err := rebuildAliasAbilitiesForAliasWithTx(tx, alias); err != nil {
-				return err
-			}
-		}
-		if err := tx.Model(&ModelAliasRouteMember{}).Count(&members).Error; err != nil {
-			return err
-		}
-		aliases = len(profileAliases)
-		return nil
-	})
-	if err != nil {
-		return 0, 0, err
-	}
-	InitChannelCache()
-	return aliases, int(members), nil
 }
 
 // AliasRouteMeta is the plaza-facing metadata of one alias. It lives on the

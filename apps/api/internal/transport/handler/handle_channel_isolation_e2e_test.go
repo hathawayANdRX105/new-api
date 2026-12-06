@@ -148,10 +148,12 @@ func routeEnabledByAliasE2E(t *testing.T, db *gorm.DB, channelID int) map[string
 }
 
 // grantAliasGroupsE2E replays the operator step the alias-owned model requires:
-// a saved channel no longer seeds alias visibility, so a provisioned alias
-// starts with no visible groups and grants no ability or route row. Assigning
-// groups on the alias and re-deriving the rows is what makes the model's
-// derived rows live, so the e2e fixtures must do it before asserting on them.
+// a saved channel no longer seeds alias visibility, and it no longer provisions
+// an alias or its member either — both are the alias editor's job. A provisioned
+// alias starts with no visible groups and no scheduled model, so it grants no
+// ability or route row. Assigning groups, adding the alias's member (the
+// scheduled model) and re-deriving the rows is what makes the model's derived
+// rows live, so the e2e fixtures must do it before asserting on them.
 func grantAliasGroupsE2E(t *testing.T, db *gorm.DB, channelID int, groups string, models ...string) {
 	t.Helper()
 
@@ -163,6 +165,19 @@ func grantAliasGroupsE2E(t *testing.T, db *gorm.DB, channelID int, groups string
 				Status:        channelpkg.AliasStatusEnabled,
 				UpdatedAt:     common.GetTimestamp(),
 			}).FirstOrCreate(&profile).Error)
+		layer := channelpkg.ModelAliasRouteLayer{Alias: model, Kind: "all", Enabled: true}
+		require.NoError(t, db.Where(&channelpkg.ModelAliasRouteLayer{Alias: model, Kind: "all"}).
+			Assign(channelpkg.ModelAliasRouteLayer{Enabled: true}).FirstOrCreate(&layer).Error)
+		member := channelpkg.ModelAliasRouteMember{
+			LayerId: layer.Id, ChannelId: channelID, KeyIndex: 0,
+			UpstreamModel: model, Enabled: true,
+		}
+		priority, weight := int64(100), 100
+		member.Priority = &priority
+		member.Weight = &weight
+		require.NoError(t, db.Where(&channelpkg.ModelAliasRouteMember{
+			LayerId: layer.Id, ChannelId: channelID, KeyIndex: 0, UpstreamModel: model,
+		}).Assign(channelpkg.ModelAliasRouteMember{Enabled: true}).FirstOrCreate(&member).Error)
 	}
 	require.NoError(t, channelpkg.SyncChannelModelRoutesWithTx(db, channelID))
 }

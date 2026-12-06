@@ -25,10 +25,8 @@ import {
   ChevronsRight,
   Loader2,
   Plus,
-  RefreshCw,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { PageScrollButtons } from '@/components/page-scroll-buttons'
@@ -46,7 +44,6 @@ import { SettingsPageActionsPortal } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import {
   listAliasRoutes,
-  syncAliasRoutes,
   type AliasRouteSummary,
 } from './api-alias-routes'
 import { AliasRouteCard } from './alias-route-card'
@@ -98,7 +95,6 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
   const [channelSearch, setChannelSearch] = useState('')
   const [selectedChannelIds, setSelectedChannelIds] = useState<Set<number>>(() => new Set())
   const [createOpen, setCreateOpen] = useState(false)
-  const [syncing, setSyncing] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(24)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -182,40 +178,9 @@ export function RouteUnitsSection({ active = true }: RouteUnitsSectionProps) {
     })
   }
 
-  const syncFromChannels = async () => {
-    setSyncing(true)
-    try {
-      const result = await syncAliasRoutes()
-      toast.success(
-        t('Synced {{aliases}} aliases and {{members}} members', {
-          aliases: result.aliases,
-          members: result.members,
-        }),
-      )
-      await queryClient.invalidateQueries({ queryKey: ['alias-routes'] })
-    } finally {
-      setSyncing(false)
-    }
-  }
-
   return (
     <SettingsSection title={t('Route Units')}>
       <SettingsPageActionsPortal>
-        <Button
-          type='button'
-          size='sm'
-          variant='outline'
-          className='max-sm:px-2'
-          onClick={() => void syncFromChannels()}
-          disabled={syncing}
-        >
-          <RefreshCw
-            data-icon='inline-start'
-            className={syncing ? 'animate-spin' : undefined}
-          />
-          <span className='hidden sm:inline'>{t('Sync from channels')}</span>
-          <span className='sr-only sm:hidden'>{t('Sync from channels')}</span>
-        </Button>
         <Button
           type='button'
           size='sm'

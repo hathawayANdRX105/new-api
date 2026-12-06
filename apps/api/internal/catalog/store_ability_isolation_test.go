@@ -70,11 +70,12 @@ func seedIsolationChannel(t *testing.T, id int, models string) Channel {
 }
 
 // grantIsolationGroups replays the operator step the alias-owned model
-// requires: a channel no longer seeds alias visibility, so a provisioned alias
-// starts with no visible groups and grants no ability or route row. Assigning
-// groups on the alias and re-deriving the rows is what makes the model
-// routable, so every isolation fixture needs it before it can observe a
-// derived row.
+// requires: a channel no longer seeds alias visibility, and it no longer
+// provisions an alias or its member either. A provisioned alias starts with
+// no visible groups and no scheduled model, so it grants no ability or route
+// row. Assigning groups, adding the alias's member (the scheduled model) and
+// re-deriving the rows is what makes the model routable, so every isolation
+// fixture needs it before it can observe a derived row.
 func grantIsolationGroups(t *testing.T, channelID int, groups string, models string) {
 	t.Helper()
 
@@ -90,6 +91,19 @@ func grantIsolationGroups(t *testing.T, channelID int, groups string, models str
 				Status:        AliasStatusEnabled,
 				UpdatedAt:     common.GetTimestamp(),
 			}).FirstOrCreate(&profile).Error)
+		layer := ModelAliasRouteLayer{Alias: model, Kind: "all", Enabled: true}
+		require.NoError(t, dbx.DB.Where(&ModelAliasRouteLayer{Alias: model, Kind: "all"}).
+			Assign(ModelAliasRouteLayer{Enabled: true}).FirstOrCreate(&layer).Error)
+		member := ModelAliasRouteMember{
+			LayerId: layer.Id, ChannelId: channelID, KeyIndex: 0,
+			UpstreamModel: model, Enabled: true,
+		}
+		priority, weight := int64(100), 100
+		member.Priority = &priority
+		member.Weight = &weight
+		require.NoError(t, dbx.DB.Where(&ModelAliasRouteMember{
+			LayerId: layer.Id, ChannelId: channelID, KeyIndex: 0, UpstreamModel: model,
+		}).Assign(ModelAliasRouteMember{Enabled: true}).FirstOrCreate(&member).Error)
 	}
 	require.NoError(t, SyncChannelModelRoutesWithTx(dbx.DB, channelID))
 }
@@ -214,6 +228,12 @@ func TestRemoveAndReaddModelKeepsDurableIsolation(t *testing.T) {
 	assert.False(t, abilities["model-a"], "re-added model must stay isolated")
 	routes := routeEnabledByAlias(t, 9103)
 	assert.False(t, routes["model-a"], "re-added model must not be routable while isolated")
+
+	// A channel model is inert inventory: taking it back does not restore the
+	// alias's member, so the operator re-provisions it before recovery.
+	grantIsolationGroups(t, 9103, "g1,g2", "model-a")
+	assert.False(t, abilityEnabledByModel(t, 9103)["model-a"],
+		"a re-provisioned member must not resurrect an isolated model")
 
 	// The explicit operator recovery path clears the durable row.
 	require.NoError(t, RestoreChannelModel(9103, "model-a"))
@@ -379,4 +399,70 @@ func TestFixAbilityRebuildsRoutesFromDurableState(t *testing.T) {
 	// agree instead of resurrecting the upstream.
 	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true}, abilityEnabledByModel(t, 9105))
 	assert.Equal(t, map[string]bool{"model-a": false, "model-b": true}, routeEnabledByAlias(t, 9105))
+}
+
+func TestAliasWithoutActiveMemberIsAutoDisabled(t *testing.T) {
+	setupIsolationTest(t)
+	seedIsolationChannel(t, 9120, "model-a,model-b")
+
+	// Model isolation is a hold, not a missing scheduled model: the member
+	// stays provisioned, so the alias stays listed while it recovers.
+	require.NoError(t, DisableChannelModel(9120, "model-a"))
+	require.NoError(t, SyncChannelModelRoutesWithTx(dbx.DB, 9120))
+	assert.Equal(t, AliasStatusEnabled, aliasProfileStatus(t, "model-a"),
+		"an isolated model still has a scheduled member, so its alias stays listed")
+	assert.False(t, abilityEnabledByModel(t, 9120)["model-a"],
+		"isolation must still withhold the ability row")
+
+	// An alias whose every member is disabled has no scheduled model left: the
+	// rebuild must hide it rather than keep advertising a model that cannot
+	// route. The profile is disabled, not deleted — routing and billing stay
+	// keyed on the alias, and re-enabling is a deliberate act.
+	require.NoError(t, dbx.DB.Model(&ModelAliasRouteMember{}).
+		Where("channel_id = ? AND upstream_model = ?", 9120, "model-a").
+		Update("enabled", false).Error)
+	require.NoError(t, SyncChannelModelRoutesWithTx(dbx.DB, 9120))
+	assert.Equal(t, AliasStatusDisabled, aliasProfileStatus(t, "model-a"),
+		"an alias with no active member must be hidden, not deleted")
+	assert.Equal(t, AliasStatusEnabled, aliasProfileStatus(t, "model-b"),
+		"an alias that still serves must stay enabled")
+
+	// The reverse transition is deliberately absent: re-enabling happens when
+	// the operator saves the alias, never silently when a channel recovers.
+	require.NoError(t, RestoreChannelModel(9120, "model-a"))
+	assert.Equal(t, AliasStatusDisabled, aliasProfileStatus(t, "model-a"),
+		"a model-level recovery must not revive a hidden alias")
+}
+
+func TestChannelStatusCycleKeepsAliasListed(t *testing.T) {
+	setupIsolationTest(t)
+	seedIsolationChannel(t, 9121, "model-a")
+
+	// A channel status flip is maintenance, not a decision about the alias:
+	// the member still names the scheduled model, so the alias stays listed
+	// and comes back with no operator step when the channel returns. Hiding
+	// it would blank the plaza for a maintenance window, and a disabled
+	// profile makes the ability rebuild drop the rows instead of re-deriving
+	// them, so the models would stay invisible afterwards.
+	require.True(t, StoreUpdateChannelStatus(9121, "", common.ChannelStatusManuallyDisabled, "test"),
+		"disabling the channel must take effect")
+	assert.Equal(t, AliasStatusEnabled, aliasProfileStatus(t, "model-a"),
+		"a stopped channel must not hide the aliases it still schedules")
+	assert.Equal(t, map[string]bool{"model-a": false}, abilityEnabledByModel(t, 9121),
+		"a stopped channel must grant no enabled ability row")
+
+	require.True(t, StoreUpdateChannelStatus(9121, "", common.ChannelStatusEnabled, "test"),
+		"re-enabling the channel must take effect")
+	assert.Equal(t, AliasStatusEnabled, aliasProfileStatus(t, "model-a"),
+		"a recovered channel must find its aliases listed again")
+	assert.Equal(t, map[string]bool{"model-a": true}, abilityEnabledByModel(t, 9121),
+		"a recovered channel must re-derive the ability rows with no manual step")
+}
+
+func aliasProfileStatus(t *testing.T, alias string) int {
+	t.Helper()
+
+	var profile ModelAliasProfile
+	require.NoError(t, dbx.DB.Where("alias = ?", alias).Take(&profile).Error)
+	return profile.Status
 }

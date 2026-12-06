@@ -19,7 +19,6 @@ func init() {
 		dbx.Migration{Model: &ModelAliasRouteLayer{}, Name: "ModelAliasRouteLayer"},
 		dbx.Migration{Model: &ModelAliasRouteMember{}, Name: "ModelAliasRouteMember"},
 		dbx.Migration{Model: &ModelAliasRoutePricing{}, Name: "ModelAliasRoutePricing"},
-		dbx.Migration{Model: &ModelAliasRouteMigrationMarker{}, Name: "ModelAliasRouteMigrationMarker"},
 		dbx.Migration{Model: &GatewayConfigOutbox{}, Name: "GatewayConfigOutbox"},
 		dbx.Migration{Model: &GatewayConfigRevision{}, Name: "GatewayConfigRevision"},
 		dbx.Migration{Model: &Model{}, Name: "Model"},

@@ -366,20 +366,11 @@ func SyncChannelModelRoutesWithTx(tx *gorm.DB, channelID int) error {
 			}
 		}
 	}
-	// A channel edit can add models, and every channel model must be routable
-	// through an alias without an administrator opening the alias tree first.
-	// The rows are provisioned before the rebuild so the aliases they create are
-	// part of the same re-derivation, and the rebuild below covers them because
-	// it resolves the aliases from the members this channel just gained.
-	if _, err := ensureAliasRoutesForChannelRows(tx, channelID); err != nil {
-		return err
-	}
-	// Alias ability rows encode the alias's visible groups, the member flags,
-	// the channel status and the durable per-model disable table, so every one
-	// of those edits must refresh them here: all channel mutations funnel
-	// through this sync. Rebuilding before the derive below matters — the derive
-	// compares route rows against the ability table, so it must read rows that
-	// already reflect the edit.
+	// Channels own no aliases: a channel model is inert inventory until an
+	// administrator provisions the alias in the alias editor, so a channel
+	// edit never creates one. What a channel model removal does prune is the
+	// alias's member — the scheduled model — which keeps the alias alive and
+	// leaves it to the rebuild below to drop the member's ability rows.
 	if err := RebuildAliasAbilitiesForChannel(tx, channelID); err != nil {
 		return err
 	}
