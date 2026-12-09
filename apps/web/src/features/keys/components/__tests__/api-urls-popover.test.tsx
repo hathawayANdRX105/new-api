@@ -77,13 +77,13 @@ const statusPayload = {
     api_info: [
       {
         url: 'https://api.example.com',
-        route: '/v1',
+        route: 'CN2 GIA',
         description: 'Primary endpoint',
         color: '#1677ff',
       },
       {
         url: 'https://backup.example.com',
-        route: '/v1',
+        route: 'EdgeOne',
         description: 'Backup endpoint',
         color: '#52c41a',
       },
@@ -162,7 +162,7 @@ afterAll(async () => {
 })
 
 describe('API address popover lists every configured URL', () => {
-  test('shows the default address plus each configured route', async () => {
+  test('lists the server address plus each configured URL', async () => {
     const { container, root, queryClient } = mountPopover()
 
     await act(async () =>
@@ -200,9 +200,9 @@ describe('API address popover lists every configured URL', () => {
       (node) => node.getAttribute('data-api-url') ?? ''
     )
     assert.deepEqual(urls, [
+      'https://api.example.com',
+      'https://backup.example.com',
       'https://gateway.example.com',
-      'https://api.example.com/v1',
-      'https://backup.example.com/v1',
     ])
     assert.ok(
       container.textContent?.includes('API Addresses'),
@@ -256,7 +256,7 @@ describe('API address popover lists every configured URL', () => {
       )
     )
 
-    assert.equal(clipboardWrites[0], 'https://api.example.com/v1')
+    assert.equal(clipboardWrites[0], 'https://backup.example.com')
     assert.equal(
       target.getAttribute('aria-label'),
       'Copied',

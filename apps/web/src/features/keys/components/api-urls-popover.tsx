@@ -48,16 +48,9 @@ function resolveServerAddress(status: SystemStatus | null) {
     : window.location.origin
 }
 
-function joinRoute(base: string, route: string): string {
-  if (!route) return base
-  if (/^https?:\/\//i.test(route)) return route.replace(/\/+$/, '')
-  const normalizedRoute = route.startsWith('/') ? route : `/${route}`
-  return `${base}${normalizedRoute}`.replace(/\/+$/, '')
-}
-
 /**
- * Lists every API address published by the console and the routes configured
- * for it, so the key page can show multiple URLs without taking list space.
+ * Lists the server address plus every API entry configured in the console,
+ * so the key page can show multiple URLs without taking list space.
  * Each entry is a copy capsule: clicking it copies the URL, the icon turns
  * green, and it falls back to the normal icon once the copy state resets.
  */
@@ -68,7 +61,6 @@ export function ApiUrlsPopover() {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
 
   const endpoints = useMemo<ResolvedEndpoint[]>(() => {
-    const base = resolveServerAddress(status).replace(/\/+$/, '')
     const seen = new Set<string>()
     const resolved: ResolvedEndpoint[] = []
 
@@ -79,15 +71,18 @@ export function ApiUrlsPopover() {
       resolved.push({ url: trimmed, description })
     }
 
-    push(base, t('Default'))
-
+    // Each configured entry carries its own complete URL (the settings form
+    // and the backend validator both require a full URL). Its route is a
+    // display label such as a line name, so it must stay out of the URL that
+    // gets copied.
     for (const info of items) {
       if (!info?.url) continue
-      push(
-        joinRoute(info.url.replace(/\/+$/, ''), info.route),
-        info.description || info.route
-      )
+      push(info.url, info.description || info.route)
     }
+
+    // The bare server address is the weakest endpoint (it ignores every
+    // configured route), so it closes the list instead of heading it.
+    push(resolveServerAddress(status), t('Default'))
 
     return resolved
   }, [items, status, t])
